@@ -2,6 +2,7 @@ import { QueueOptions } from 'bullmq';
 import Redis from 'ioredis';
 import { ConfigService } from '@nestjs/config';
 import {
+  BULLMQ_HEALTH_PROBE_MS,
   BULLMQ_QUIT_TIMEOUT_MS,
   BULLMQ_WORKER_DRAIN_MS,
   BullMqConnectionCloser,
@@ -109,7 +110,7 @@ describe('BullMqConnectionCloser', () => {
     }
   });
 
-  it('disconnects the shared clients and private worker duplicate when the worker drain expires', async () => {
+  it('disconnects unavailable shared clients and the private worker duplicate', async () => {
     jest.useFakeTimers();
     const connection = createBullMqConnections({
       get: (key: string) => ({ REDIS_HOST: '127.0.0.1', REDIS_PORT: '1' })[key],
@@ -133,6 +134,116 @@ describe('BullMqConnectionCloser', () => {
       connection.disconnect();
       worker.disconnect();
       duplicate.disconnect();
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['healthy', 'stalled', 'ping denied'])(
+    'preserves healthy Redis through long jobs and only disconnects a %s worker when needed',
+    async (workerState) => {
+      jest.useFakeTimers();
+      jest.spyOn(Redis.prototype, 'connect').mockResolvedValue(undefined);
+      const connection = createBullMqConnections({
+        get: (key: string) =>
+          ({ REDIS_HOST: '127.0.0.1', REDIS_PORT: '1' })[key],
+      } as unknown as ConfigService);
+      const worker = getBullMqWorkerConnection(connection)!;
+      const duplicate = worker.duplicate({ lazyConnect: true });
+      const closer = new BullMqConnectionCloser({ connection } as QueueOptions);
+      try {
+        // Hold the managed clients in the ready state; stub network PING/QUIT.
+        Object.defineProperty(connection, 'status', { value: 'ready' });
+        Object.defineProperty(worker, 'status', { value: 'ready' });
+        jest.spyOn(connection, 'ping').mockResolvedValue('PONG');
+        const workerPing = jest
+          .spyOn(worker, 'ping')
+          .mockImplementation(() =>
+            workerState === 'healthy'
+              ? Promise.resolve('PONG')
+              : workerState === 'ping denied'
+                ? Promise.reject(
+                    Object.assign(new Error('NOPERM'), { name: 'ReplyError' }),
+                  )
+                : new Promise(() => {}),
+          );
+        jest.spyOn(connection, 'quit').mockResolvedValue('OK');
+        jest.spyOn(worker, 'quit').mockResolvedValue('OK');
+        const queueDisconnect = jest
+          .spyOn(connection, 'disconnect')
+          .mockImplementation(() => {});
+        const workerDisconnect = jest
+          .spyOn(worker, 'disconnect')
+          .mockImplementation(() => {});
+        const blockingDisconnect = jest
+          .spyOn(duplicate, 'disconnect')
+          .mockImplementation(() => {});
+
+        closer.beforeApplicationShutdown();
+        await jest.advanceTimersByTimeAsync(
+          BULLMQ_WORKER_DRAIN_MS + BULLMQ_HEALTH_PROBE_MS - 1,
+        );
+        expect(workerDisconnect).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(queueDisconnect).not.toHaveBeenCalled();
+        expect(workerDisconnect).toHaveBeenCalledTimes(
+          workerState === 'stalled' ? 1 : 0,
+        );
+        expect(blockingDisconnect).toHaveBeenCalledTimes(
+          workerState === 'stalled' ? 1 : 0,
+        );
+        if (workerState !== 'stalled') {
+          await jest.advanceTimersByTimeAsync(2 * BULLMQ_WORKER_DRAIN_MS);
+          expect(workerPing).toHaveBeenCalledTimes(3);
+          expect(workerDisconnect).not.toHaveBeenCalled();
+        }
+        await closer.onApplicationShutdown();
+        const probes = workerPing.mock.calls.length;
+        await jest.advanceTimersByTimeAsync(BULLMQ_WORKER_DRAIN_MS);
+        expect(workerPing).toHaveBeenCalledTimes(probes);
+      } finally {
+        jest.restoreAllMocks();
+        connection.disconnect();
+        worker.disconnect();
+        duplicate.disconnect();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('does not disconnect if the worker drains while a health probe is pending', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Redis.prototype, 'connect').mockResolvedValue(undefined);
+    const connection = createBullMqConnections({
+      get: (key: string) => ({ REDIS_HOST: '127.0.0.1', REDIS_PORT: '1' })[key],
+    } as unknown as ConfigService);
+    const worker = getBullMqWorkerConnection(connection)!;
+    try {
+      Object.defineProperty(connection, 'status', { value: 'ready' });
+      Object.defineProperty(worker, 'status', { value: 'ready' });
+      jest.spyOn(connection, 'ping').mockResolvedValue('PONG');
+      const workerPing = jest
+        .spyOn(worker, 'ping')
+        .mockReturnValue(new Promise(() => {}));
+      jest.spyOn(connection, 'quit').mockResolvedValue('OK');
+      jest.spyOn(worker, 'quit').mockResolvedValue('OK');
+      const disconnect = jest
+        .spyOn(worker, 'disconnect')
+        .mockImplementation(() => {});
+      const closer = new BullMqConnectionCloser({ connection } as QueueOptions);
+
+      closer.beforeApplicationShutdown();
+      await jest.advanceTimersByTimeAsync(BULLMQ_WORKER_DRAIN_MS);
+      expect(workerPing).toHaveBeenCalledTimes(1);
+      await closer.onApplicationShutdown();
+      await jest.advanceTimersByTimeAsync(
+        BULLMQ_HEALTH_PROBE_MS + BULLMQ_WORKER_DRAIN_MS,
+      );
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(workerPing).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.restoreAllMocks();
+      connection.disconnect();
+      worker.disconnect();
       jest.useRealTimers();
     }
   });
