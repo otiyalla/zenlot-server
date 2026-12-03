@@ -1,4 +1,5 @@
 import { resolveSupportedEmailLanguage } from './language.util';
+import { escapeHtml, toHtmlName } from './name.util';
 
 type BuildPasswordResetTemplateParams = {
   fname: string;
@@ -12,17 +13,6 @@ type PasswordResetTemplate = {
   subject: string;
   html: string;
 };
-
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-const escapeHtml = (value: string) =>
-  value.replace(/[&<>"']/g, (character) => HTML_ESCAPE_MAP[character]);
 
 /**
  * Emails a single-use link that opens the app's "set a new password" screen.
@@ -82,7 +72,7 @@ export const buildPasswordResetTemplate = ({
   };
 
   const copy = copyByLanguage[supportedLanguage];
-  const safeName = escapeHtml(fname);
+  const safeName = toHtmlName(fname);
   const safeUrl = escapeHtml(resetUrl);
   const safeSupport = escapeHtml(supportEmail);
 

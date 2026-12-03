@@ -188,7 +188,7 @@ export class UserService {
    * spends any outstanding password-reset links, all in one transaction.
    *
    * With `resetTokenHash`, the password only changes if that reset link is
-   * still unspent and unexpired at commit time: two concurrent redemptions of
+   * still unspent and unexpired when claimed: two concurrent redemptions of
    * one link can't both succeed.
    */
   async resetPassword(
@@ -201,6 +201,13 @@ export class UserService {
     // Keep the credential update and persisted refresh-token revocation atomic.
     // Live sockets are contained immediately after this transaction commits.
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Lock the user first, as normal password changes and session rotation do.
+      // A rejected token claim rolls back this tentative password/version update.
+      const updated = await tx.user.update({
+        where: { id },
+        data: { password: hashedPassword, authVersion: { increment: 1 } },
+      });
+      // Measure expiration after waiting for the user row, not before it.
       const now = new Date();
       if (resetTokenHash !== undefined) {
         const { count } = await tx.passwordResetToken.updateMany({
@@ -214,10 +221,6 @@ export class UserService {
         });
         if (count !== 1) throw new InvalidPasswordResetTokenError();
       }
-      const updated = await tx.user.update({
-        where: { id },
-        data: { password: hashedPassword, authVersion: { increment: 1 } },
-      });
       await tx.refreshToken.updateMany({
         where: { userId: id, isRevoked: false },
         data: { isRevoked: true, revokedAt: now },

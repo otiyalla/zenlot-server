@@ -176,6 +176,20 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     });
   });
 
+  const waitForWaitingUserLock = async (queryPattern = '%UPDATE%"user"%') => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const result = await admin.query(
+        `SELECT 1 FROM pg_stat_activity
+         WHERE datname = $1 AND wait_event_type = 'Lock' AND query LIKE $2`,
+        [dbName, queryPattern],
+      );
+      if (result.rowCount) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('Expected the reset request to wait for the user row');
+  };
+
   const currentUser = () =>
     prisma.user.findUniqueOrThrow({ where: { id: userId } });
 
@@ -261,6 +275,106 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     expect(results.map((r) => r.statusCode).sort()).toEqual([200, 400]);
     expect((await currentUser()).authVersion).toBe(1);
   });
+
+  it('lets an earlier password change invalidate an in-flight link without deadlocking', async () => {
+    await requestLink();
+    const [{ token }] = sentLinks;
+    const changed = await bcrypt.hash('changed-in-app-1', 4);
+
+    const response = await prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: userId },
+          data: { password: changed, authVersion: { increment: 1 } },
+        });
+        const response = post('/auth/resetpassword/confirm', {
+          token,
+          password: 'password-from-link-1',
+        });
+        // Return the promise inside an object: the route cannot finish until
+        // this transaction releases the user-row lock.
+        await waitForWaitingUserLock();
+        await tx.refreshToken.updateMany({
+          where: { userId, isRevoked: false },
+          data: { isRevoked: true, revokedAt: new Date() },
+        });
+        await tx.passwordResetToken.updateMany({
+          where: { userId, usedAt: null },
+          data: { usedAt: new Date() },
+        });
+        return { response };
+      },
+      { timeout: 12_000 },
+    );
+
+    expect((await response.response).statusCode).toBe(400);
+    const user = await currentUser();
+    expect(user.authVersion).toBe(1);
+    expect(await bcrypt.compare('changed-in-app-1', user.password)).toBe(true);
+    expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('does not issue a stale link when a password change commits while issuance waits', async () => {
+    const { response } = await prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            password: await bcrypt.hash('changed-during-issue-1', 4),
+            authVersion: { increment: 1 },
+          },
+        });
+        const response = post('/auth/resetpassword', { email });
+        await waitForWaitingUserLock('%SELECT%"user"%FOR NO KEY UPDATE%');
+        return { response };
+      },
+      { timeout: 12_000 },
+    );
+
+    expect((await response).statusCode).toBe(200);
+    await flush();
+    expect(sentLinks).toHaveLength(0);
+    expect(await prisma.passwordResetToken.count()).toBe(0);
+    expect((await currentUser()).authVersion).toBe(1);
+  }, 20_000);
+
+  it('rejects a link that expires while redemption is waiting for the user row', async () => {
+    await requestLink();
+    const [{ token }] = sentLinks;
+    const expiresAt = new Date(Date.now() + 1_500);
+    await prisma.passwordResetToken.updateMany({ data: { expiresAt } });
+
+    const { response } = await prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: userId },
+          data: { authVersion: { increment: 0 } },
+        });
+        const response = post('/auth/resetpassword/confirm', {
+          token,
+          password: 'password-from-link-2',
+        });
+        await waitForWaitingUserLock();
+        await new Promise((resolve) =>
+          setTimeout(
+            resolve,
+            Math.max(0, expiresAt.getTime() - Date.now()) + 100,
+          ),
+        );
+        return { response };
+      },
+      { timeout: 12_000 },
+    );
+
+    expect((await response).statusCode).toBe(400);
+    expect((await currentUser()).authVersion).toBe(0);
+    expect(
+      (await prisma.passwordResetToken.findFirstOrThrow()).usedAt,
+    ).toBeNull();
+    expect((await prisma.refreshToken.findFirstOrThrow()).isRevoked).toBe(
+      false,
+    );
+  }, 20_000);
 
   it('rejects an expired link', async () => {
     await requestLink();

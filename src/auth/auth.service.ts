@@ -503,8 +503,8 @@ export class AuthService {
    *
    * It answers `true` whether or not an account exists (or a reset is cooling
    * down), so it cannot be used to discover registered emails. The email is
-   * sent in the background, after the token is stored, so the response time
-   * doesn't reveal it either.
+   * sent in the background after the token is stored, so SMTP latency does
+   * not affect the response.
    */
   async requestPasswordReset(
     email: string,
@@ -520,22 +520,35 @@ export class AuthService {
     }
 
     const token = randomBytes(PASSWORD_RESET_TOKEN_BYTES).toString('base64url');
-    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TOKEN_TTL_MS);
+    let issued: boolean;
     try {
-      // One live link per account: a new request replaces older ones.
-      await this.prisma.$transaction(async (tx) => {
+      // Serialize issuance with password changes, and do not issue a link
+      // from an account snapshot invalidated while the request was waiting.
+      issued = await this.prisma.$transaction(async (tx) => {
+        const [eligible] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "user"
+          WHERE "id" = ${user.id} AND "authVersion" = ${user.authVersion}
+            AND "deletedAt" IS NULL
+          FOR NO KEY UPDATE
+        `;
+        if (!eligible) return false;
         await tx.passwordResetToken.deleteMany({ where: { userId: user.id } });
         await tx.passwordResetToken.create({
           data: {
             userId: user.id,
             tokenHash: hashPasswordResetToken(token),
-            expiresAt,
+            expiresAt: new Date(Date.now() + PASSWORD_RESET_TOKEN_TTL_MS),
           },
         });
+        return true;
       });
     } catch (error) {
       this.lastPasswordResetAt.delete(cooldownKey);
       throw error;
+    }
+    if (!issued) {
+      this.lastPasswordResetAt.delete(cooldownKey);
+      return true;
     }
 
     this.analytics.trackPasswordResetRequested(user.id);

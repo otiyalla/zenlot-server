@@ -12,6 +12,7 @@ import {
   buildPasswordResetTemplate,
   buildWelcomeTemplate,
 } from './templates';
+import { escapeHtml, toHtmlName } from './templates/name.util';
 
 // App route (expo-router) that redeems a password-reset token.
 export const PASSWORD_RESET_APP_PATH = 'newpassword';
@@ -22,18 +23,6 @@ export const PASSWORD_RESET_APP_PATH = 'newpassword';
 // installed. Override with APP_LINK_URL (e.g. `zenlot://` for a local build
 // without the associated-domains entitlement).
 export const DEFAULT_APP_LINK_URL = 'https://zenlot.net/';
-
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => HTML_ESCAPE_MAP[character]);
-}
 
 @Injectable()
 export class EmailService {
@@ -172,7 +161,7 @@ export class EmailService {
           <div style="background-color:#ffffff; padding:24px; border-radius:8px; font-family:Arial, sans-serif; color:#444444; margin-top:16px;">
 
             <p style="font-size:16px; margin:0;">
-              Hi <strong>${userName}</strong>,
+              Hi <strong>${toHtmlName(userName)}</strong>,
             </p>
 
             <p style="font-size:16px; margin-top:12px;">

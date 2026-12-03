@@ -453,7 +453,7 @@ describe('UserService', () => {
       );
     });
 
-    it('spends the given reset link before changing the password', async () => {
+    it('locks and updates the user before claiming the reset link inside the transaction', async () => {
       const prisma = buildPrisma(1);
 
       await service.resetPassword('user-1', 'new-password', {
@@ -469,16 +469,21 @@ describe('UserService', () => {
         },
         data: { usedAt: expect.any(Date) },
       });
+      expect(prisma.user.update.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.passwordResetToken.updateMany.mock.invocationCallOrder[0],
+      );
       expect(
         prisma.passwordResetToken.updateMany.mock.invocationCallOrder[0],
-      ).toBeLessThan(prisma.user.update.mock.invocationCallOrder[0]);
+      ).toBeLessThan(
+        prisma.refreshToken.updateMany.mock.invocationCallOrder[0],
+      );
       expect(socketSessions.advanceAuthVersion).toHaveBeenCalledWith(
         'user-1',
         4,
       );
     });
 
-    it('rejects a reset link that was already spent, without changing anything', async () => {
+    it('rejects a spent link inside the transaction before revoking sessions or publishing the change', async () => {
       const prisma = buildPrisma(0);
 
       await expect(
@@ -486,7 +491,9 @@ describe('UserService', () => {
           resetTokenHash: 'hash-1',
         }),
       ).rejects.toBeInstanceOf(InvalidPasswordResetTokenError);
-      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.user.update).toHaveBeenCalledTimes(1);
+      expect(prisma.passwordResetToken.updateMany).toHaveBeenCalledTimes(1);
       expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
     });

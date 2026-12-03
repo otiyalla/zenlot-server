@@ -79,6 +79,7 @@ describe('AuthService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         findUnique: jest.fn(),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: user.id }]),
       $transaction: jest
         .fn()
         .mockImplementation(async (callback: any) => callback(prisma)),
@@ -774,6 +775,7 @@ describe('AuthService', () => {
       email: user.email,
       fname: 'Jane',
       language: 'fr',
+      authVersion: user.authVersion,
     };
     // Lets the background email send (and its .then) settle.
     const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -851,6 +853,25 @@ describe('AuthService', () => {
 
         expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
         expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+      });
+
+      it('does not store or email a link when the account version changed, and allows a retry', async () => {
+        userService.findByEmail.mockResolvedValue(account);
+        prisma.$queryRaw.mockResolvedValueOnce([]);
+
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
+        );
+        expect(prisma.passwordResetToken.deleteMany).not.toHaveBeenCalled();
+        expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+
+        await service.requestPasswordReset(user.email);
+        await flush();
+        expect(prisma.passwordResetToken.create).toHaveBeenCalledTimes(1);
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+          1,
+        );
       });
 
       it('does not wait for the email before answering', async () => {
