@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Processor, RedisConnection, Worker, WorkerOptions } from 'bullmq';
-import Redis from 'ioredis';
+import Redis, { type RedisOptions } from 'ioredis';
 import { buildRedisOptions, reportRedisErrors } from './redis.config';
 
 /**
@@ -24,7 +24,37 @@ import { buildRedisOptions, reportRedisErrors } from './redis.config';
 
 const WORKER_CONNECTION = Symbol('zenlot.bullmq.workerConnection');
 
-type QueueConnection = Redis & { [WORKER_CONNECTION]?: Redis };
+/** Track the private blocking connections BullMQ creates by duplicating
+ * this client, so an offline worker cannot keep shutdown pending forever. */
+class WorkerRedis extends Redis {
+  private readonly blockingClients = new Set<Redis>();
+  private readonly workers = new Set<Worker>();
+
+  override duplicate(override?: Partial<RedisOptions>): Redis {
+    const client = super.duplicate(override);
+    this.blockingClients.add(client);
+    // A temporary disconnect/reconnect can emit end; keep this client tracked
+    // until shutdown because BullMQ may reconnect the same instance.
+    return client;
+  }
+
+  trackWorker(worker: Worker): void {
+    this.workers.add(worker);
+    worker.once('closed', () => this.workers.delete(worker));
+  }
+
+  async closeWorkers(): Promise<void> {
+    await Promise.all([...this.workers].map((worker) => worker.close()));
+  }
+
+  disconnectWorkers(): void {
+    for (const client of this.blockingClients) client.disconnect();
+    this.blockingClients.clear();
+    this.disconnect();
+  }
+}
+
+type QueueConnection = Redis & { [WORKER_CONNECTION]?: WorkerRedis };
 
 /**
  * Creates the queue connection, with the worker connection attached to it.
@@ -39,7 +69,7 @@ export function createBullMqConnections(config: ConfigService): Redis {
     connectionName: 'zenlot:bullmq-queues',
     maxRetriesPerRequest: 20,
   });
-  const workerConnection = new Redis({
+  const workerConnection = new WorkerRedis({
     ...options,
     connectionName: 'zenlot:bullmq-workers',
     maxRetriesPerRequest: null,
@@ -56,7 +86,7 @@ export function createBullMqConnections(config: ConfigService): Redis {
 /** The worker connection attached by createBullMqConnections, if any. */
 export function getBullMqWorkerConnection(
   connection: unknown,
-): Redis | undefined {
+): WorkerRedis | undefined {
   if (!(connection instanceof Redis)) return undefined;
   return (connection as QueueConnection)[WORKER_CONNECTION];
 }
@@ -84,6 +114,10 @@ export class SharedConnectionWorker extends Worker {
     opts?: WorkerOptions,
     Connection?: typeof RedisConnection,
   ) {
-    super(name, processor, withWorkerConnection(opts), Connection);
+    const workerOptions = withWorkerConnection(opts);
+    super(name, processor, workerOptions, Connection);
+    if (workerOptions?.connection instanceof WorkerRedis) {
+      workerOptions.connection.trackWorker(this);
+    }
   }
 }
