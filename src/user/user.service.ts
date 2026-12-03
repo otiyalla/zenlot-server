@@ -85,7 +85,10 @@ export class UserService {
       togglePipValue,
       theme,
     } = user;
-    const userFound = await this.findByEmail(email);
+    const userFound = await this.prisma.user.findFirst({
+      where: { email: { equals: normalizeEmail(email), mode: 'insensitive' } },
+      select: { id: true },
+    });
     if (userFound)
       throw new NotFoundException('User already exists with this email');
     const salt = await bcrypt.genSalt(10);
@@ -237,18 +240,19 @@ export class UserService {
   }
 
   /**
-   * Case-insensitive email lookup. Tries the canonical (lowercased) form on the
-   * unique index first, then falls back to a case-insensitive match for rows
-   * stored before emails were normalized (e.g. `Jane@Example.com`).
+   * Preserve exact lookup for legacy accounts that only differ by case.
+   * Fall back to case-insensitive lookup only when it identifies one account.
    */
   async findByEmail(email: string) {
-    const canonical = normalizeEmail(email);
-    return (
-      (await this.prisma.user.findUnique({ where: { email: canonical } })) ??
-      (await this.prisma.user.findFirst({
-        where: { email: { equals: canonical, mode: 'insensitive' } },
-      }))
-    );
+    const exact = await this.prisma.user.findUnique({
+      where: { email: email.trim() },
+    });
+    if (exact) return exact;
+    const matches = await this.prisma.user.findMany({
+      where: { email: { equals: normalizeEmail(email), mode: 'insensitive' } },
+      take: 2,
+    });
+    return matches.length === 1 ? matches[0] : null;
   }
 
   async findAll() {
@@ -282,10 +286,54 @@ export class UserService {
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) throw new NotFoundException('User not found');
     if (normalizeEmail(user.email) === normalizeEmail(email)) return true;
-    const userFound = await this.findByEmail(email);
-    if (userFound && userFound.id !== id)
-      throw new NotFoundException('Email already in use');
+    await this.assertEmailAvailable(this.prisma, id, email);
     return true;
+  }
+
+  private async assertEmailAvailable(
+    tx: Pick<Prisma.TransactionClient, 'user'>,
+    id: string,
+    email: string,
+  ): Promise<void> {
+    const taken = await tx.user.findFirst({
+      where: {
+        id: { not: id },
+        email: { equals: normalizeEmail(email), mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (taken) throw new NotFoundException('Email already in use');
+  }
+
+  private async updateProfileInTransaction(
+    tx: Prisma.TransactionClient,
+    id: string,
+    where: Prisma.userWhereUniqueInput,
+    data: Prisma.userUpdateInput,
+  ) {
+    if (typeof data.email !== 'string') return tx.user.update({ where, data });
+
+    // Use the same user-first lock order as link issuance and redemption.
+    const [existing] = await tx.$queryRaw<{ email: string }[]>`
+      SELECT "email" FROM "user" WHERE "id" = ${id} FOR NO KEY UPDATE
+    `;
+    if (!existing) throw new NotFoundException('User not found');
+    const nextEmail = normalizeEmail(data.email);
+    const emailChanged = normalizeEmail(existing.email) !== nextEmail;
+    if (emailChanged) await this.assertEmailAvailable(tx, id, nextEmail);
+
+    const updated = await tx.user.update({
+      where,
+      // Do not rewrite a legacy mixed-case address for a casing-only edit.
+      data: { ...data, email: emailChanged ? nextEmail : existing.email },
+    });
+    if (emailChanged) {
+      await tx.passwordResetToken.updateMany({
+        where: { userId: id, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+    }
+    return updated;
   }
 
   private async updateWithTimezoneReminderRebase(
@@ -357,14 +405,13 @@ export class UserService {
             }
           }
 
-          const updatedUser = await tx.user.update({
-            // Include the observed timezone so a concurrent basis change
-            // forces a retry instead of making a stale no-clear decision.
-            where: { id, timezone: existing.timezone },
+          // Include the observed timezone to guard concurrent basis changes.
+          return this.updateProfileInTransaction(
+            tx,
+            id,
+            { id, timezone: existing.timezone },
             data,
-          });
-
-          return updatedUser;
+          );
         });
       } catch (error) {
         const errorCode =
@@ -381,7 +428,6 @@ export class UserService {
     throw new Error(`User timezone changed too frequently for ${id}`);
   }
 
-  //TODO: Test email update
   async update(
     id: string,
     dto: UpdateUserDto,
@@ -408,9 +454,6 @@ export class UserService {
     const updatedFields = Object.entries(allowedData)
       .filter(([, value]) => value !== undefined)
       .map(([key]) => key);
-    if (dto.email) {
-      await this.verifyEmailUpdate(id, dto.email);
-    }
     const data: Prisma.userUpdateInput = {
       ...allowedData,
       updatedAt: new Date(),
@@ -418,7 +461,11 @@ export class UserService {
     const update =
       dto.timezone !== undefined
         ? await this.updateWithTimezoneReminderRebase(id, dto.timezone, data)
-        : await this.prisma.user.update({ where: { id }, data });
+        : dto.email !== undefined
+          ? await this.prisma.$transaction((tx) =>
+              this.updateProfileInTransaction(tx, id, { id }, data),
+            )
+          : await this.prisma.user.update({ where: { id }, data });
 
     // Log user update
     await this.auditService.log({
@@ -426,7 +473,12 @@ export class UserService {
       action: 'USER_UPDATED',
       resource: 'user',
       resourceId: id,
-      changes: { updated: data },
+      changes: {
+        updated: {
+          ...data,
+          ...(dto.email !== undefined && { email: update.email }),
+        },
+      },
       ipAddress,
       userAgent,
     });

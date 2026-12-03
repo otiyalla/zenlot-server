@@ -528,7 +528,7 @@ export class AuthService {
         const [eligible] = await tx.$queryRaw<{ id: string }[]>`
           SELECT "id" FROM "user"
           WHERE "id" = ${user.id} AND "authVersion" = ${user.authVersion}
-            AND "deletedAt" IS NULL
+            AND "email" = ${user.email} AND "deletedAt" IS NULL
           FOR NO KEY UPDATE
         `;
         if (!eligible) return false;

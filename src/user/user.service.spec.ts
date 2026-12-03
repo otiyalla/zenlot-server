@@ -29,6 +29,7 @@ describe('UserService', () => {
       user: {
         findUnique: jest.fn(),
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         findUniqueOrThrow: jest.fn(),
         deleteMany: jest.fn(),
         update: jest.fn(),
@@ -36,6 +37,10 @@ describe('UserService', () => {
       notificationPreference: {
         create: jest.fn(),
         findUnique: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      passwordResetToken: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $transaction: jest
@@ -615,35 +620,41 @@ describe('UserService', () => {
       rules: { forex: { take_profit: [], stop_loss: [] } },
     };
 
-    it('uses the canonical form on the unique index first', async () => {
-      prisma.user.findUnique.mockResolvedValue({
-        ...stored,
-        email: 'jane@example.com',
-      });
+    it('prefers the exact trimmed address even when another account differs only by case', async () => {
+      prisma.user.findUnique.mockResolvedValue(stored);
 
-      await service.findByEmail('  JANE@example.COM ');
-
-      expect(prisma.user.findUnique).toHaveBeenCalledWith({
-        where: { email: 'jane@example.com' },
-      });
-      expect(prisma.user.findFirst).not.toHaveBeenCalled();
-    });
-
-    it('falls back to a case-insensitive match for legacy mixed-case rows', async () => {
-      prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.findFirst.mockResolvedValue(stored);
-
-      await expect(service.findByEmail('jane@example.com')).resolves.toBe(
+      await expect(service.findByEmail('  Jane@Example.com ')).resolves.toBe(
         stored,
       );
-      expect(prisma.user.findFirst).toHaveBeenCalledWith({
+
+      expect(prisma.user.findUnique).toHaveBeenCalledWith({
+        where: { email: 'Jane@Example.com' },
+      });
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+    });
+
+    it('falls back only when the case-insensitive lookup identifies one account', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.user.findMany
+        .mockResolvedValueOnce([stored])
+        .mockResolvedValueOnce([
+          stored,
+          { ...stored, id: 'user-2', email: 'jane@example.com' },
+        ]);
+
+      await expect(service.findByEmail('JANE@example.com')).resolves.toBe(
+        stored,
+      );
+      await expect(service.findByEmail('JANE@example.com')).resolves.toBeNull();
+      expect(prisma.user.findMany).toHaveBeenCalledWith({
         where: { email: { equals: 'jane@example.com', mode: 'insensitive' } },
+        take: 2,
       });
     });
 
-    it('signs in regardless of the casing typed at login', async () => {
+    it('signs in regardless of the casing typed when there is one account', async () => {
       prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.findFirst.mockResolvedValue(stored);
+      prisma.user.findMany.mockResolvedValue([stored]);
 
       const user = await service.validateUser('JANE@EXAMPLE.COM', 'secret123');
 
@@ -660,13 +671,79 @@ describe('UserService', () => {
     });
 
     it("rejects another account's email in a different case", async () => {
-      prisma.user.findUnique
-        .mockResolvedValueOnce(stored) // the user being updated (by id)
-        .mockResolvedValueOnce({ id: 'user-2', email: 'taken@example.com' });
+      prisma.user.findUnique.mockResolvedValueOnce(stored);
+      prisma.user.findFirst.mockResolvedValueOnce({ id: 'user-2' });
 
       await expect(
         service.verifyEmailUpdate('user-1', 'Taken@Example.com'),
       ).rejects.toThrow('Email already in use');
     });
+  });
+
+  it.each([undefined, 'America/Toronto'])(
+    'spends outstanding reset links in the same transaction as a recovery address change (%s)',
+    async (timezone) => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ email: 'Old@Example.com' }]),
+        user: {
+          findUniqueOrThrow: jest.fn().mockResolvedValue({ timezone: 'UTC' }),
+          findFirst: jest.fn().mockResolvedValue(null),
+          update: jest
+            .fn()
+            .mockResolvedValue({ id: 'user-1', email: 'new@example.com' }),
+        },
+        notificationPreference: {
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
+        passwordResetToken: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+      prisma.$transaction.mockImplementationOnce(
+        async (callback: (client: typeof tx) => Promise<unknown>) =>
+          callback(tx),
+      );
+
+      await service.update('user-1', {
+        email: 'New@Example.com',
+        timezone,
+      } as UpdateUserDto);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+      expect(tx.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ email: 'new@example.com' }),
+        }),
+      );
+      expect(tx.passwordResetToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1', usedAt: null },
+        data: { usedAt: expect.any(Date) },
+      });
+      expect(tx.user.update.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.passwordResetToken.updateMany.mock.invocationCallOrder[0],
+      );
+    },
+  );
+
+  it('keeps the exact stored email and existing reset links for a casing-only edit', async () => {
+    prisma.$queryRaw.mockResolvedValue([{ email: 'Legacy@Example.com' }]);
+    prisma.user.update.mockResolvedValue({
+      id: 'user-1',
+      email: 'Legacy@Example.com',
+    });
+
+    await service.update('user-1', {
+      email: 'legacy@example.com',
+    } as UpdateUserDto);
+
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ email: 'Legacy@Example.com' }),
+      }),
+    );
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    expect(prisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
   });
 });

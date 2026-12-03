@@ -16,6 +16,7 @@ import { AuthController } from '../src/auth/auth.controller';
 import { AuthService, hashPasswordResetToken } from '../src/auth/auth.service';
 import { SocketSessionRegistry } from '../src/auth/socket-session-registry.service';
 import { UserService } from '../src/user/user.service';
+import { type UpdateUserDto } from '../src/user/dto/update-user.dto';
 import { UserGateway } from '../src/user/user.gateway';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { EmailService } from '../src/email/email.service';
@@ -109,7 +110,7 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
         },
         { provide: EmailService, useValue: emailService },
         { provide: SocketSessionRegistry, useValue: socketSessions },
-        { provide: UserGateway, useValue: {} },
+        { provide: UserGateway, useValue: { emitUserUpdate: jest.fn() } },
         { provide: AuditService, useValue: { log: jest.fn() } },
         {
           provide: AnalyticsService,
@@ -337,6 +338,74 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     expect(await prisma.passwordResetToken.count()).toBe(0);
     expect((await currentUser()).authVersion).toBe(1);
   }, 20_000);
+
+  it('spends outstanding reset links when the account email changes', async () => {
+    await requestLink();
+    const before = await prisma.passwordResetToken.findFirstOrThrow();
+    expect(before.usedAt).toBeNull();
+
+    await app.get(UserService).update(userId, {
+      email: 'new-jane@example.com',
+    } as UpdateUserDto);
+
+    expect((await currentUser()).email).toBe('new-jane@example.com');
+    expect(
+      (
+        await prisma.passwordResetToken.findUniqueOrThrow({
+          where: { id: before.id },
+        })
+      ).usedAt,
+    ).not.toBeNull();
+  });
+
+  it('does not issue a reset link when the recovery address changes while issuance waits', async () => {
+    const { response } = await prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: userId },
+          data: { email: 'new-jane@example.com' },
+        });
+        const response = post('/auth/resetpassword', { email });
+        await waitForWaitingUserLock('%SELECT%"user"%FOR NO KEY UPDATE%');
+        return { response };
+      },
+      { timeout: 12_000 },
+    );
+
+    expect((await response).statusCode).toBe(200);
+    await flush();
+    expect(sentLinks).toHaveLength(0);
+    expect(await prisma.passwordResetToken.count()).toBe(0);
+  }, 20_000);
+
+  it('preserves both exact legacy sign-ins and declines ambiguous recovery lookup', async () => {
+    const legacy = await prisma.user.create({
+      data: {
+        fname: 'Jane',
+        lname: 'Legacy',
+        email: 'Jane@example.com',
+        role: 'trader',
+        language: 'en',
+        accountCurrency: 'USD',
+        rules: {},
+        password: await bcrypt.hash('legacy-password-1', 4),
+      },
+    });
+    const users = app.get(UserService);
+    expect((await users.validateUser(email, oldPassword))?.id).toBe(userId);
+    expect(
+      (await users.validateUser(legacy.email, 'legacy-password-1'))?.id,
+    ).toBe(legacy.id);
+    expect(await users.findByEmail('JANE@example.com')).toBeNull();
+
+    expect(
+      (await post('/auth/resetpassword', { email: 'JANE@example.com' }))
+        .statusCode,
+    ).toBe(200);
+    await flush();
+    expect(sentLinks).toHaveLength(0);
+    expect(await prisma.passwordResetToken.count()).toBe(0);
+  });
 
   it('rejects a link that expires while redemption is waiting for the user row', async () => {
     await requestLink();
