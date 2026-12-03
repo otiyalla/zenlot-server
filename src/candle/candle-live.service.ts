@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { CandleService, CandleDto } from './candle.service';
+import { CandleService, LiveCandleUpdate } from './candle.service';
 import { Timeframe } from './interface/candle.interface';
 
 /** Socket.io room name for a pair/timeframe subscription. */
@@ -71,9 +71,12 @@ export class CandleLiveService implements OnModuleDestroy {
     }
   }
 
-  /** Latest bar for an immediate push or a scheduled tick. */
-  getLiveBar(pair: string, timeframe: Timeframe): Promise<CandleDto | null> {
-    return this.candleService.getLiveBar(pair, timeframe);
+  /** Recent bars for an immediate push or a scheduled tick. */
+  getLiveUpdate(
+    pair: string,
+    timeframe: Timeframe,
+  ): Promise<LiveCandleUpdate | null> {
+    return this.candleService.getLiveUpdate(pair, timeframe);
   }
 
   activeRoomCount(): number {

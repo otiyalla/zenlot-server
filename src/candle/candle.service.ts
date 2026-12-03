@@ -35,6 +35,15 @@ export interface CandleSeries {
   /** Decimal places this pair quotes to (5 default, 3 for JPY/XAG, 2 for XAU). */
   precision: number;
   candles: CandleDto[];
+  source?: CandleSource;
+}
+
+export interface LiveCandleUpdate {
+  /** Legacy clients can still read the latest bar. */
+  bar: CandleDto;
+  /** Ordered recent bars, including corrections to already displayed bars. */
+  bars: CandleDto[];
+  source?: CandleSource;
 }
 
 interface FetchResult {
@@ -48,13 +57,22 @@ const DEFAULT_BAR_COUNT = 300;
 const MAX_BAR_COUNT = 300;
 /** Upsert chunk size to keep transactions bounded. */
 const UPSERT_CHUNK = 200;
+const INTERIOR_RETRY_MS = 60 * 60 * 1000;
+const MAX_INTERIOR_FILLS = 3;
+const MAX_INTERIOR_RETRY_KEYS = 2_000;
 
 const PRICE_PRECISION: Record<string, number> = { JPY: 3, XAG: 3, XAU: 2 };
 
 @Injectable()
 export class CandleService {
   private readonly logger = new Logger(CandleService.name);
-  private readonly gapFillInflight = new Map<string, Promise<void>>();
+  private readonly gapFillInflight = new Map<
+    string,
+    Promise<CandleSource | undefined>
+  >();
+  private readonly seriesQueue = new Map<string, Promise<unknown>>();
+  private readonly seriesInflight = new Map<string, Promise<CandleSeries>>();
+  private readonly interiorRetry = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -95,20 +113,85 @@ export class CandleService {
       );
     }
 
-    let existing = await this.readRange(pair, params.timeframe, from, to);
-    const gaps = detectGaps(existing, from, to, spec.durationMs, now);
-
-    if (gaps.length > 0) {
-      for (const gap of gaps) {
-        await this.fillGap(pair, params.timeframe, gap.from, gap.to);
-      }
-      existing = await this.readRange(pair, params.timeframe, from, to);
+    // Serialize source selection and backfill for this market within a server
+    // process; different pairs/timeframes still run concurrently.
+    const key = `${pair}:${params.timeframe}`;
+    const rangeKey = `${key}:${from}:${to}`;
+    const inflight = this.seriesInflight.get(rangeKey);
+    if (inflight) return inflight;
+    const previous = this.seriesQueue.get(key);
+    const request = (async () => {
+      await previous?.catch(() => undefined);
+      return this.loadSeries(pair, params.timeframe, from, to, now);
+    })();
+    this.seriesQueue.set(key, request);
+    this.seriesInflight.set(rangeKey, request);
+    try {
+      return await request;
+    } finally {
+      this.seriesInflight.delete(rangeKey);
+      if (this.seriesQueue.get(key) === request) this.seriesQueue.delete(key);
     }
+  }
 
+  private async loadSeries(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    now: number,
+  ): Promise<CandleSeries> {
+    // Select from the whole cache, not from the requested page. Otherwise
+    // scrolling back can pick a different provider than the live update.
+    const head = await this.prisma.candle.findFirst({
+      where: { pair, timeframe },
+      orderBy: { ts: 'desc' },
+      select: { source: true },
+    });
+    let source = this.providers.find((p) => p.source === head?.source)?.source;
+    let existing = await this.readRange(pair, timeframe, from, to, source);
+    const barMs = timeframeSpec(timeframe).durationMs;
+
+    // Recheck after edge fills: a nonempty provider response can still have
+    // an interior hole, even on the first request for a window.
+    const edges = detectGaps(existing, from, to, barMs, now).filter(
+      (gap) => gap.reason !== 'interior',
+    );
+    for (const gap of edges) {
+      const fetched = await this.fillGap(
+        pair,
+        timeframe,
+        gap.from,
+        gap.to,
+        source,
+      );
+      source ??= fetched;
+    }
+    if (edges.length)
+      existing = await this.readRange(pair, timeframe, from, to, source);
+
+    let repairs = 0;
+    for (const gap of detectGaps(existing, from, to, barMs, now)) {
+      if (gap.reason !== 'interior' || !source) continue;
+      if (repairs >= MAX_INTERIOR_FILLS) break;
+      const key = `${pair}:${timeframe}:${source}:${gap.from}:${gap.to}`;
+      if ((this.interiorRetry.get(key) ?? 0) > now) continue;
+      this.interiorRetry.delete(key);
+      this.interiorRetry.set(key, now + INTERIOR_RETRY_MS);
+      if (this.interiorRetry.size > MAX_INTERIOR_RETRY_KEYS) {
+        const first = this.interiorRetry.keys().next().value;
+        if (first !== undefined) this.interiorRetry.delete(first);
+      }
+      repairs++;
+      await this.fillGap(pair, timeframe, gap.from, gap.to + barMs - 1, source);
+    }
+    if (repairs)
+      existing = await this.readRange(pair, timeframe, from, to, source);
     return {
       symbol: pair,
-      timeframe: params.timeframe,
+      timeframe,
       precision: this.precisionFor(pair),
+      source,
       candles: existing.map((c) => ({
         time: Math.floor(c.ts / 1000),
         open: c.open,
@@ -125,10 +208,10 @@ export class CandleService {
    * (which re-fetches the forming bar via the stale-gap path) and returns the
    * latest bar, or null if none is available.
    */
-  async getLiveBar(
+  async getLiveUpdate(
     symbol: string,
     timeframe: Timeframe,
-  ): Promise<CandleDto | null> {
+  ): Promise<LiveCandleUpdate | null> {
     const spec = timeframeSpec(timeframe);
     const now = Date.now();
     const series = await this.getCandles({
@@ -137,8 +220,9 @@ export class CandleService {
       from: now - 3 * spec.durationMs,
       to: now,
     });
-    const { candles } = series;
-    return candles.length > 0 ? candles[candles.length - 1] : null;
+    const { candles: bars, source } = series;
+    const bar = bars[bars.length - 1];
+    return bar ? { bar, bars, source } : null;
   }
 
   private precisionFor(pair: string): number {
@@ -153,14 +237,21 @@ export class CandleService {
     timeframe: Timeframe,
     from: number,
     to: number,
-  ): Promise<void> {
-    const key = `${pair}:${timeframe}:${from}:${to}`;
+    source?: CandleSource,
+  ): Promise<CandleSource | undefined> {
+    const key = `${pair}:${timeframe}:${source ?? 'any'}:${from}:${to}`;
     const inflight = this.gapFillInflight.get(key);
     if (inflight) return inflight;
 
     const request = (async () => {
       try {
-        const result = await this.fetchFromProviders(pair, timeframe, from, to);
+        const result = await this.fetchFromProviders(
+          pair,
+          timeframe,
+          from,
+          to,
+          source,
+        );
         if (result && result.candles.length > 0) {
           await this.upsertCandles(
             pair,
@@ -168,6 +259,7 @@ export class CandleService {
             result.candles,
             result.source,
           );
+          return result.source;
         }
       } finally {
         this.gapFillInflight.delete(key);
@@ -183,11 +275,13 @@ export class CandleService {
     timeframe: Timeframe,
     from: number,
     to: number,
+    source?: CandleSource,
   ): Promise<Candle[]> {
     const rows = await this.prisma.candle.findMany({
       where: {
         pair,
         timeframe,
+        ...(source ? { source } : {}),
         ts: { gte: new Date(from), lte: new Date(to) },
       },
       orderBy: { ts: 'asc' },
@@ -208,13 +302,17 @@ export class CandleService {
     timeframe: Timeframe,
     from: number,
     to: number,
+    source?: CandleSource,
   ): Promise<FetchResult | null> {
     for (const provider of this.providers) {
+      if (source && provider.source !== source) continue;
       if (!provider.isConfigured() || !this.budget.canUse(provider.source)) {
         continue;
       }
       try {
-        const candles = await provider.fetchCandles(pair, timeframe, from, to);
+        const candles = (
+          await provider.fetchCandles(pair, timeframe, from, to)
+        ).filter(({ ts }) => ts >= from && ts <= to);
         this.budget.recordSuccess(provider.source);
         if (candles.length > 0) {
           return { candles, source: provider.source };

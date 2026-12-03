@@ -183,4 +183,37 @@ describe('detectGaps', () => {
       reason: 'tail',
     });
   });
+
+  it('skips an intraday interior gap spanning a regular market closure', () => {
+    const fridayCloseBar = Date.UTC(2026, 7, 7, 20);
+    const sundayOpenBar = Date.UTC(2026, 7, 9, 21);
+    expect(
+      detectGaps(
+        [bar(fridayCloseBar), bar(sundayOpenBar)],
+        fridayCloseBar,
+        sundayOpenBar,
+        HOUR,
+        sundayOpenBar + 4 * HOUR,
+      ),
+    ).toEqual([]);
+  });
+
+  it('finds a missing daily bar on an aligned daily series', () => {
+    const day = 24 * HOUR;
+    const monday = Date.UTC(2026, 10, 30);
+    const wednesday = monday + 2 * day;
+    expect(
+      detectGaps(
+        [bar(monday), bar(wednesday)],
+        monday,
+        wednesday,
+        day,
+        wednesday + 5 * day,
+      ),
+    ).toContainEqual({
+      from: monday + day,
+      to: monday + day,
+      reason: 'interior',
+    });
+  });
 });
