@@ -29,6 +29,8 @@ services:
       REDIS_PORT: 6379
       # Mail never leaves the box: Mailpit accepts any credentials and just stores messages.
       EMAIL_PROVIDER: nodemailer
+      # Keep emailed reset credentials on the staging origin, never on the production site.
+      APP_LINK_URL: https://${STAGING_DOMAIN:?}
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_USER: staging

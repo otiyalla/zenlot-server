@@ -140,6 +140,14 @@ Repository **variables** (Settings -> Secrets and variables -> Actions -> Variab
 | `E2E_NIGHTLY_REF` | optional, branch the nightly run tests (default `dev`) |
 | `E2E_PR_RUN_IOS` | optional, `true` to also run iOS smoke on PRs (macOS minutes are billed at 10x on private repos) |
 
+## Preview password reset links
+
+Staging emails use the staging API HTTPS origin. Its Caddyfile serves the Android
+and Apple app-link association files and a token-free browser fallback. Expo
+preview builds claim this origin; production keeps its existing origin. If the
+Expo Android preview signing key rotates, update the public staging signing
+fingerprint in the Caddyfile and deploy it before running the live reset test.
+
 ## Operating it
 
 - Compose commands: each deploy records the running image tag in `~/zenlot-staging/.api-image.env`,
