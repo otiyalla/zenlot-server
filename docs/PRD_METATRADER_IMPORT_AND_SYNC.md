@@ -239,6 +239,21 @@ Shown after an import, and whenever sync finds a candidate match.
 - A Planned trade still runs the full risk preview (lot sizing, governance, checklist) so the user can plan with real numbers. Governance warnings are shown but **not** recorded as an override. Planning breaks no rule.
 - Planned trades are listed in a **Planned** section on Home, above Active Trades, and under the History filter (which already has a `pending` option).
 
+**Status value vs label**
+- **Stored value: reuse `pending`. No new status is added for Planned.** `pending` is already accepted end to end:
+  - server DTOs (`src/trade/dto/create-trade.dto.ts`, `multiple-properties.dto.ts`);
+  - app Zod schema and types (`validations/trade.ts`, `types/forex.ts`);
+  - the History filter (`HistoryPage.tsx`);
+  - translations in en, fr and es.
+
+  Only the `logTrade` path needs to start writing it.
+- **Displayed label: "Planned", never "Pending".** In MetaTrader, a *pending order* is a limit or stop order already placed at the broker. Showing a Zenlot plan as "Pending" would suggest it exists on MT. Change the existing `pending` translation strings to "Planned" / "Planifié" / "Planificado" (copy to be confirmed by the localisation owner). Keep the stored value unchanged so existing data and API clients aren't affected.
+- **Why not reuse another status:**
+  - `open` counts toward exposure, is scanned by auto-close and treats the log time as the open time.
+  - `close`/`closed` are counted as closed trades in behavioral reports and app stats.
+  - The win/loss statuses settle P&L.
+- **`not_taken` is the only new status value.** Add it to the server DTO enums, the app Zod schema and `TradeStatus` type, the History filter and the three translation files. Display label: "Not taken".
+
 **While planned**
 - Not counted in portfolio exposure or the open-trade count. (`PortfolioService` already counts only `status: 'open'`.)
 - Ignored by auto-close. No P&L, balance or drawdown effect.
