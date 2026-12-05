@@ -17,6 +17,10 @@ import { escapeHtml, toHtmlName } from './templates/name.util';
 // App route (expo-router) that redeems a password-reset token.
 export const PASSWORD_RESET_APP_PATH = 'newpassword';
 
+// App route behind the welcome email's "Open Zenlot" button: it hands off to the
+// app's auth gate, which sends a signed-in user to Home and anyone else to sign in.
+export const WELCOME_APP_PATH = 'open';
+
 // Origin of the app's universal links (iOS associated domains / Android App
 // Links). zenlot.net serves the apple-app-site-association and assetlinks.json
 // files that let it open the app, and a fallback page when the app isn't
@@ -48,17 +52,6 @@ export class EmailService {
       throw new Error('Support email is not provided');
     }
     return supportEmail;
-  }
-
-  /**
-   * App entry point for email call-to-action links. Defaults to the `zenlot://`
-   * custom-scheme deep link, which opens the app at its root (the auth gate
-   * routes a signed-in user straight to Home). Universal links only cover the
-   * routes zenlot.net claims (see `getAppLinkUrl`), so the root stays on the
-   * custom scheme. Override via APP_URL.
-   */
-  private getAppUrl(): string {
-    return this.configService.get<string>('APP_URL') || 'zenlot://';
   }
 
   async sendFeedbackEmail(
@@ -324,7 +317,7 @@ export class EmailService {
         fname,
         language,
         supportEmail,
-        ctaUrl: this.getAppUrl(),
+        ctaUrl: this.buildAppLink(WELCOME_APP_PATH),
       });
 
       const emailOptions: EmailMessage = {
@@ -395,11 +388,17 @@ export class EmailService {
     );
   }
 
-  /** `APP_LINK_URL` joined with an app route, e.g. `https://zenlot.net/newpassword?token=…`. */
-  private buildAppLink(path: string, params: Record<string, string>): string {
+  /**
+   * `APP_LINK_URL` joined with an app route, e.g. `https://zenlot.net/open` or
+   * `https://zenlot.net/newpassword?token=…`.
+   */
+  private buildAppLink(
+    path: string,
+    params: Record<string, string> = {},
+  ): string {
     const base = this.getAppLinkUrl();
     const separator = base.endsWith('/') ? '' : '/';
     const query = new URLSearchParams(params).toString();
-    return `${base}${separator}${path}?${query}`;
+    return `${base}${separator}${path}${query ? `?${query}` : ''}`;
   }
 }
