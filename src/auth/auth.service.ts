@@ -501,22 +501,36 @@ export class AuthService {
    * single-use reset link. Nothing about the account changes here: the current
    * password and sessions stay valid until the link is redeemed.
    *
-   * It answers `true` whether or not an account exists (or a reset is cooling
-   * down), so it cannot be used to discover registered emails. The email is
-   * sent in the background after the token is stored, so SMTP latency does
-   * not affect the response.
+   * Acknowledge every valid request before looking up the address. Neither
+   * database work nor email delivery is part of the public response path.
    */
-  async requestPasswordReset(
+  requestPasswordReset(
     email: string,
     ipAddress?: string,
     userAgent?: string,
   ): Promise<true> {
+    setImmediate(() => {
+      void this.processPasswordResetRequest(email, ipAddress, userAgent).catch(
+        () => {
+          // Do not log the address, token, or potentially sensitive error data.
+          this.logger.error('Password reset request could not be processed');
+        },
+      );
+    });
+    return Promise.resolve(true);
+  }
+
+  private async processPasswordResetRequest(
+    email: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ): Promise<void> {
     const user = await this.userService.findByEmail(email);
-    if (!user) return true;
+    if (!user) return;
     const cooldownKey = normalizeEmail(user.email);
     if (this.isPasswordResetCoolingDown(cooldownKey)) {
       this.logger.warn('Password reset skipped: cooldown active');
-      return true;
+      return;
     }
 
     const token = randomBytes(PASSWORD_RESET_TOKEN_BYTES).toString('base64url');
@@ -548,7 +562,7 @@ export class AuthService {
     }
     if (!issued) {
       this.lastPasswordResetAt.delete(cooldownKey);
-      return true;
+      return;
     }
 
     this.analytics.trackPasswordResetRequested(user.id);
@@ -560,20 +574,21 @@ export class AuthService {
       ipAddress,
       userAgent,
     });
-    void this.emailService
-      .sendPasswordResetLinkEmail(
+    try {
+      const sent = await this.emailService.sendPasswordResetLinkEmail(
         user.email,
         token,
         user.fname,
         user.language,
         PASSWORD_RESET_TOKEN_TTL_MS / 60_000,
-      )
-      .then((sent) => {
-        // Let the user ask again right away rather than wait out the cooldown
-        // for an email that never left.
-        if (!sent) this.lastPasswordResetAt.delete(cooldownKey);
-      });
-    return true;
+      );
+      // Let the user ask again rather than wait out the cooldown for an email
+      // that never left.
+      if (!sent) this.lastPasswordResetAt.delete(cooldownKey);
+    } catch (error) {
+      this.lastPasswordResetAt.delete(cooldownKey);
+      throw error;
+    }
   }
 
   /**

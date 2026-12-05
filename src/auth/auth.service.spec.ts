@@ -777,7 +777,7 @@ describe('AuthService', () => {
       language: 'fr',
       authVersion: user.authVersion,
     };
-    // Lets the background email send (and its .then) settle.
+    // Lets the background reset job settle with the mocked dependencies.
     const flush = () => new Promise((resolve) => setImmediate(resolve));
 
     beforeEach(() => {
@@ -862,6 +862,7 @@ describe('AuthService', () => {
         await expect(service.requestPasswordReset(user.email)).resolves.toBe(
           true,
         );
+        await flush();
         expect(prisma.passwordResetToken.deleteMany).not.toHaveBeenCalled();
         expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
         expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
@@ -874,15 +875,41 @@ describe('AuthService', () => {
         );
       });
 
-      it('does not wait for the email before answering', async () => {
-        userService.findByEmail.mockResolvedValue(account);
-        emailService.sendPasswordResetLinkEmail.mockReturnValue(
-          new Promise(() => {}),
+      it.each([true, false])(
+        'acknowledges before looking up the address (registered: %s)',
+        async (registered) => {
+          userService.findByEmail.mockResolvedValue(
+            registered ? account : null,
+          );
+
+          await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+            true,
+          );
+          expect(userService.findByEmail).not.toHaveBeenCalled();
+          expect(prisma.$transaction).not.toHaveBeenCalled();
+          expect(
+            emailService.sendPasswordResetLinkEmail,
+          ).not.toHaveBeenCalled();
+
+          await flush();
+          expect(userService.findByEmail).toHaveBeenCalledWith(user.email);
+          expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+            registered ? 1 : 0,
+          );
+        },
+      );
+
+      it('acknowledges even when the background lookup fails', async () => {
+        userService.findByEmail.mockRejectedValueOnce(
+          new Error('lookup failed'),
         );
 
         await expect(service.requestPasswordReset(user.email)).resolves.toBe(
           true,
         );
+        await flush();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
       });
 
       it('sends one link per address per cooldown, whatever its casing', async () => {
@@ -906,6 +933,7 @@ describe('AuthService', () => {
         userService.findByEmail.mockResolvedValue(account);
 
         await service.requestPasswordReset(user.email);
+        await flush();
         jest.setSystemTime(Date.now() + PASSWORD_RESET_COOLDOWN_MS);
         await service.requestPasswordReset(user.email);
         await flush();
@@ -915,27 +943,38 @@ describe('AuthService', () => {
         );
       });
 
-      it('lifts the cooldown when the email could not be sent', async () => {
-        userService.findByEmail.mockResolvedValue(account);
-        emailService.sendPasswordResetLinkEmail.mockResolvedValueOnce(false);
+      it.each([true, false])(
+        'lifts the cooldown after an email failure (rejected: %s)',
+        async (rejected) => {
+          userService.findByEmail.mockResolvedValue(account);
+          if (rejected) {
+            emailService.sendPasswordResetLinkEmail.mockRejectedValueOnce(
+              new Error('email failed'),
+            );
+          } else {
+            emailService.sendPasswordResetLinkEmail.mockResolvedValueOnce(
+              false,
+            );
+          }
 
-        await service.requestPasswordReset(user.email);
-        await flush();
-        await service.requestPasswordReset(user.email);
-        await flush();
+          await service.requestPasswordReset(user.email);
+          await flush();
+          await service.requestPasswordReset(user.email);
+          await flush();
 
-        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
-          2,
-        );
-      });
+          expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+            2,
+          );
+        },
+      );
 
       it('sends nothing and lifts the cooldown when the token cannot be stored', async () => {
         userService.findByEmail.mockResolvedValue(account);
         const dbError = new Error('db down');
         prisma.passwordResetToken.create.mockRejectedValueOnce(dbError);
 
-        await expect(service.requestPasswordReset(user.email)).rejects.toBe(
-          dbError,
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
         );
         await flush();
         expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();

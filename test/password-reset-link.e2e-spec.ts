@@ -63,7 +63,12 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
   const email = 'jane@example.com';
   const oldPassword = 'old-password-1';
 
-  const flush = () => new Promise((r) => setImmediate(r));
+  const resetJobs: Promise<void>[] = [];
+  const drainResetJobs = async () => {
+    // Wait for scheduled callbacks to start, then wait for actual DB work.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await Promise.all(resetJobs.splice(0));
+  };
   const post = (url: string, payload: Record<string, string>) =>
     app.inject({ method: 'POST', url, payload });
   // The per-email cooldown would otherwise block a second request in a test.
@@ -71,7 +76,7 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     app.get(AuthService)['lastPasswordResetAt'].clear();
   const requestLink = async () => {
     const res = await post('/auth/resetpassword', { email });
-    await flush();
+    await drainResetJobs();
     return res;
   };
 
@@ -139,6 +144,23 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
     prisma = moduleRef.get(PrismaService);
+    const auth = app.get<AuthService>(AuthService) as unknown as {
+      processPasswordResetRequest(
+        email: string,
+        ipAddress?: string,
+        userAgent?: string,
+      ): Promise<void>;
+    };
+    const processReset = auth.processPasswordResetRequest.bind(
+      auth,
+    ) as typeof auth.processPasswordResetRequest;
+    jest
+      .spyOn(auth, 'processPasswordResetRequest')
+      .mockImplementation((...args) => {
+        const job = processReset(...args);
+        resetJobs.push(job);
+        return job;
+      });
   }, 60_000);
 
   afterAll(async () => {
@@ -147,6 +169,8 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     await admin.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
     await admin.end();
   });
+
+  afterEach(drainResetJobs);
 
   beforeEach(async () => {
     sentLinks.length = 0;
@@ -215,17 +239,18 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     expect(session.isRevoked).toBe(false);
   });
 
-  it('answers an unknown email the same way, sending nothing', async () => {
-    const res = await post('/auth/resetpassword', {
-      email: 'nobody@example.com',
-    });
-    await flush();
+  it.each(['/auth/resetpassword', '/auth/forgotpassword'])(
+    '%s acknowledges an unknown email without storing or sending a link',
+    async (url) => {
+      const res = await post(url, { email: 'nobody@example.com' });
+      await drainResetJobs();
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toBe('true');
-    expect(sentLinks).toHaveLength(0);
-    expect(await prisma.passwordResetToken.count()).toBe(0);
-  });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toBe('true');
+      expect(sentLinks).toHaveLength(0);
+      expect(await prisma.passwordResetToken.count()).toBe(0);
+    },
+  );
 
   it('sets the new password, signs out every session and spends the link', async () => {
     await requestLink();
@@ -316,7 +341,7 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
   }, 20_000);
 
   it('does not issue a stale link when a password change commits while issuance waits', async () => {
-    const { response } = await prisma.$transaction(
+    await prisma.$transaction(
       async (tx) => {
         await tx.user.update({
           where: { id: userId },
@@ -327,13 +352,13 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
         });
         const response = post('/auth/resetpassword', { email });
         await waitForWaitingUserLock('%SELECT%"user"%FOR NO KEY UPDATE%');
-        return { response };
+        expect((await response).statusCode).toBe(200);
+        expect(sentLinks).toHaveLength(0);
       },
       { timeout: 12_000 },
     );
 
-    expect((await response).statusCode).toBe(200);
-    await flush();
+    await drainResetJobs();
     expect(sentLinks).toHaveLength(0);
     expect(await prisma.passwordResetToken.count()).toBe(0);
     expect((await currentUser()).authVersion).toBe(1);
@@ -373,7 +398,7 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
     );
 
     expect((await response).statusCode).toBe(200);
-    await flush();
+    await drainResetJobs();
     expect(sentLinks).toHaveLength(0);
     expect(await prisma.passwordResetToken.count()).toBe(0);
   }, 20_000);
@@ -402,7 +427,7 @@ describeWithDatabase('Password reset link (e2e, PostgreSQL)', () => {
       (await post('/auth/resetpassword', { email: 'JANE@example.com' }))
         .statusCode,
     ).toBe(200);
-    await flush();
+    await drainResetJobs();
     expect(sentLinks).toHaveLength(0);
     expect(await prisma.passwordResetToken.count()).toBe(0);
   });
