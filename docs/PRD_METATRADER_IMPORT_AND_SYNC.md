@@ -38,6 +38,9 @@ The work also lays the **broker-agnostic foundation** (`brokerConnection`, `trad
 | D9 | Onboarding | **New optional step after the risk persona step.** The import runs in the background |
 | D10 | History depth | **All history by default.** The user can limit it to the last 3, 6 or 12 months |
 | D11 | Cost gating | **Free during rollout** behind the entitlements seam, with a per-user account cap and a feature flag. File upload is always free |
+| D12 | Trades logged in advance (e.g. planned over the weekend) | New **Planned** trade state, available to **every** user, with or without a connected account (§6.8) |
+| D13 | Planned trade later placed on MT | **Auto-link** when the MT position clearly matches a Planned trade, with an Undo push. Matches with trades already marked as placed, and unclear matches, still need confirmation (D5) |
+| D14 | Planned trade never placed | After **5 trading days** with no match, ask "Did you take this trade?". With no answer, mark it **Not taken**. It stays in the journal and is excluded from P&L and win rate |
 
 ---
 
@@ -65,6 +68,8 @@ These are facts in the code today that shape the requirements:
 | Close side effects | Closing settles P&L into balance and drawdown, may push drawdown-breach notifications, emits a socket event, and runs post-trade grading and AI coaching. | Historical imports must do none of these (D4, D6). |
 | Behavioral reports | Count only closed trades that have a pre-trade evaluation, an execution grade **and** a verdict (`src/evaluation/behavioral-report.service.ts:185`). | With D4, imported history **will not appear in behavioral patterns**. This is accepted for v1 (see §17 Q1). |
 | App trade list | `GET /trade?userId=` returns **all** trades unpaginated (`Zenlot/api/trade.ts:20`), and the app computes analytics on the device. | An import of thousands of trades needs pagination or server-side aggregates (§13). |
+| No "planned" state | `logTrade` always writes `status: 'open'` with `createdAt = now`. A trade logged on Saturday to plan Monday counts toward exposure all weekend, can be auto-closed by market prices before the user enters it, and keeps Saturday as its open date. A `pending` status exists in the DTO and Zod enums and the History filter, but nothing writes it. | Without a Planned state and match rules that don't depend on time, the weekend trade and Monday's MT position become **two trades** (§6.8, §11.3). |
+| App analysis filter | Weekly and monthly analysis count every trade whose status is not `'open'` (`Zenlot/providers/TradeProvider.tsx:308`). | Planned and Not-taken trades would be counted as closed. The filter must become an explicit list of closed statuses. |
 | Onboarding | 4 steps: welcome, persona, TP/SL, legal (`Zenlot/app/(protected)/onboarding.tsx:31`). It is reached only straight after signup (`Zenlot/providers/AuthProvider.tsx:555`). | The new step is inserted into this flow (§6.1). |
 
 ---
@@ -118,6 +123,8 @@ These are facts in the code today that shape the requirements:
 | **Sync** | Ongoing incremental reading of positions and deals after the initial import. |
 | **Broker trade** | A normalised, provider-agnostic record of one position (open → close) as the broker reports it. |
 | **Trade source** | Where a Zenlot trade came from: `manual`, `broker_import` (history), `broker_sync` (live after connect), `file_import`. |
+| **Planned trade** | A trade the user has logged in Zenlot but not yet placed with the broker (status `pending`, shown as "Planned"). It has no exposure, auto-close or balance effects. |
+| **Not taken** | A Planned trade the user didn't place (status `not_taken`). Kept as a journal record. Excluded from P&L, win rate and exposure. |
 | **Broker-owned fields** | Fields the broker is authoritative for: symbol, side, volume, open/close time and price, SL/TP, commission, swap, profit. Read-only in Zenlot for broker-linked trades. |
 | **User-owned fields** | Journal, tags, pre-trade checklist, setup pattern, notes. Always editable. |
 
@@ -222,6 +229,40 @@ Shown after an import, and whenever sync finds a candidate match.
 - **Disconnect**: revokes and deletes the stored credential and stops sync. The user chooses **Keep imported trades** (default; the trades become read-only history) or **Delete this account's trades**. Deleting needs a typed confirmation and does not affect the Manual account.
 - **Needs re-auth** (password changed, broker server moved, investor access revoked): the account is flagged, the user gets one push and an in-app banner, and sync stops until they update the password. No trades are deleted.
 
+### 6.8 Planned trades (D12–D14)
+
+**Scenario:** on Saturday the user logs a EURUSD buy in Zenlot to plan the week. On Monday at 08:05 they place it on MT4. Zenlot must end up with **one** trade, opened Monday at 08:05, that still carries Saturday's journal and checklist. Nothing is ever pushed back to MT: the connection is read-only.
+
+**Logging**
+- The trade entry form gains a choice: **"I've placed it"** or **"I'm planning it"**.
+- "Planning" is pre-selected when the market for the symbol is closed (the quote's `isMarketOpen` is false) or the entry is more than X pips from the current price. Otherwise "Placed" is pre-selected. The user can always change it.
+- A Planned trade still runs the full risk preview (lot sizing, governance, checklist) so the user can plan with real numbers. Governance warnings are shown but **not** recorded as an override. Planning breaks no rule.
+- Planned trades are listed in a **Planned** section on Home, above Active Trades, and under the History filter (which already has a `pending` option).
+
+**While planned**
+- Not counted in portfolio exposure or the open-trade count. (`PortfolioService` already counts only `status: 'open'`.)
+- Ignored by auto-close. No P&L, balance or drawdown effect.
+- Not counted in the app's analysis cards.
+
+**Becoming placed. Exactly one of three things happens:**
+
+1. **Linked to a broker position (MT-connected users).** Sync matches the new MT position to the Planned trade (§11.3).
+   - Clear match: linked automatically and the user gets a push: "Linked to your planned EURUSD buy · Undo".
+   - Unclear match: a merge suggestion the user confirms.
+   - The linked trade takes the broker's open time, entry, lot, SL and TP. Saturday's time is kept as `plannedAt`, and the planned values are snapshotted (§8.2).
+2. **Marked placed manually (users without MT, or trades placed elsewhere).**
+   - The user taps **Mark as placed** and confirms the fill time (default now) and the actual entry and lot.
+   - This re-runs the existing `logTrade` sizing and governance against the **current** state, including the existing override dialog if a rule now blocks.
+   - The trade becomes `open` with `createdAt` set to the fill time.
+3. **Not taken.**
+   - After **5 trading days** with no match, the user gets a push and an in-app prompt: "Did you take your EURUSD buy?", with options **Yes, mark placed** / **No, not taken** / **Keep planning**.
+   - With no answer within 48 h, the trade becomes `not_taken`. The user can also mark it Not taken at any time.
+   - Not-taken trades remain as journal entries with their plan and notes, and are excluded from P&L, win rate, pips and exposure.
+
+**Plan vs execution insight**
+
+On linked or placed trades, the detail screen shows the difference between plan and fill, e.g. "Planned 0.50 lots @ 1.0850, SL 1.0820 → placed 1.00 lots @ 1.0862, SL 1.0820". Entry slippage and lot deviation are stored for future behavioral analysis (§17 Q10).
+
 ---
 
 ## 7. Functional requirements
@@ -269,8 +310,17 @@ Shown after an import, and whenever sync finds a candidate match.
 ### 7.4 Manual trades vs synced trades
 
 - **MS-001** Users can still log trades manually. They go to the **Manual** account by default. If the user has connected accounts, the trade entry form shows an account picker.
-- **MS-002** When sync sees a new broker position matching an **open manual trade** (§11.3) logged within the matching window (default: 30 min before, 5 min after the broker open), it creates a merge suggestion and a push: "Is this the GBPJPY trade you logged?" Until it is resolved, the **manual** trade is excluded from portfolio exposure and open-trade counts, so exposure isn't counted twice.
-- **MS-003** Pre-trade checklists submitted before a manual trade carry over when it is merged.
+- **MS-002** When sync sees a new broker position, it looks for a matching **unlinked Zenlot trade** (Planned or open, manual source) on the same account, symbol and direction (§11.3).
+  - Timing **is not a gate**: a trade planned days earlier must still match.
+  - A clear match with a **Planned** trade is auto-linked (D13).
+  - Any other candidate becomes a merge suggestion with a push: "Is this the GBPJPY trade you logged?"
+  - Until a suggestion is resolved, the **manual** trade is excluded from portfolio exposure and open-trade counts, so the trade is never counted twice.
+- **MS-003** Pre-trade checklists, evaluations and journals on the Zenlot trade carry over when it is linked or merged.
+- **MS-004** Planned trades (status `pending`) never count toward exposure, open-trade count, auto-close, P&L, balance, drawdown or analysis, and are never sent to grading. (§6.8)
+- **MS-005** A Planned trade becomes `open` only by being linked to a broker position or marked placed manually. It becomes `not_taken` by user action or by the unanswered 5-trading-day prompt (D14).
+- **MS-006** Auto-linking is reversible. **Undo** within 7 days restores the Planned trade and keeps the broker position as a separate synced trade. The undo is audited.
+- **MS-007** One Planned trade links to at most one broker position, and one broker position to at most one Zenlot trade. If two Planned trades match one position equally well, nothing auto-links and the user picks.
+- **MS-008** The app's analysis cards and any server aggregates count only **closed** statuses (`closed`, `closed_in_profit`, `closed_in_loss`, `reached_tp`, `reached_sl`), replacing today's `status !== 'open'` filter.
 
 ---
 
@@ -350,7 +400,10 @@ mergeCandidate
   - add `needsReview` (Boolean, default false)
   - add `hidden` (Boolean, default false)
   - add `importedAt` (DateTime?)
-  - add `@@index([tradingAccountId, createdAt])`
+  - add `plannedAt` (DateTime?): when the user logged a Planned trade. `createdAt` becomes the real fill time once placed
+  - add `plannedSnapshot` (Json?): planned entry, lot, SL, TP, suggested lot and governance at planning time, for plan-vs-execution analysis
+  - `status` gains `not_taken`. `pending` (already in the DTO and Zod enums) is used for Planned trades. Before launch, check production for existing `pending` rows written by the legacy `POST /trade` path, and migrate or relabel them
+  - add `@@index([tradingAccountId, createdAt])`, and `@@index([userId, status, symbol])` for matching
 - `drawdownState`: becomes **per trading account**. Account state is isolated (multi-broker PRD RP-006). The `userId`-keyed row migrates to the user's default account.
 - `riskProfile.accountBalance`: becomes the Manual account's balance. Broker accounts take their balance from `accountBalanceSnapshot`. `riskProfile` rule fields (max risk %, drawdown limits, etc.) stay per user and act as one shared policy.
 - `governanceLog`: add `source` (`user`|`broker_sync`).
@@ -529,18 +582,37 @@ interface FileImportParser {
 
 ### 11.3 Duplicate detection (D5)
 
-A broker position and a manual trade in the same user's data are a **candidate** match when all of these hold:
-- same canonical symbol and side;
-- lot within ±10%, or exact;
-- broker open time within the window around the manual `createdAt`: 30 min before to 5 min after for sync; ±12 h for historical imports, because manual timestamps were often entered later;
-- entry price within 0.1% (when the manual trade has one).
+Matching is **attribute-based, not time-window-based**. A trade planned on Saturday and placed on Monday must match, so time is only a scoring signal, not a gate.
 
-Scoring:
-- Score from 0 to 1 from these signals. **High confidence ≥ 0.85**, offered for bulk merge.
-- A manual trade can match **at most one** broker position. Ties are presented to the user.
+**Candidate pool.** These must all hold:
+- same user, and the broker position's trading account or the Manual account;
+- same canonical symbol and same side;
+- the Zenlot trade is **unlinked** (no `brokerTradeLink`), `source = manual`, and its status is `pending` (Planned) or `open`. For historical imports, closed manual trades are also candidates;
+- the Zenlot trade was logged **before** the broker position opened (with 10 min tolerance for clock skew) and **no more than 7 days earlier** for Planned or open trades. Historical imports use ±12 h around the manual open, because old manual trades were often entered after the fact.
 
-Merge result:
+**Scoring signals** (score 0–1):
+
+| Signal | Weight | Notes |
+| ------ | ------ | ----- |
+| Entry price proximity | high | Within 0.1% or 10 pips scores high. Planned limit/stop entries are often filled exactly, or with small slippage |
+| SL and TP equality | high | The same SL/TP levels are a strong fingerprint. Ignored when either side has none |
+| Lot proximity | medium | ±10% scores high. A different lot lowers the score but doesn't exclude (users often resize at placement) |
+| Status | medium | A Planned trade gets a bonus. It is *expected* to show up on the broker |
+| Time gap | low | A shorter gap scores slightly higher. Never excludes within the window |
+
+**Thresholds:**
+- **Planned trade, score ≥ 0.85, single best candidate (runner-up at least 0.15 lower):** auto-link with an Undo push (D13).
+- **Any other candidate ≥ 0.60:** merge suggestion, confirmed by the user (D5). High-confidence ones are offered for bulk merge after historical imports.
+- **Below 0.60:** no suggestion. The broker position is imported as its own trade.
+
+Each Zenlot trade matches at most one broker position and vice versa. Ties are always shown to the user.
+
+Merge or link result:
 - One trade row remains: the **manual trade's id**, so journals, checklists, evaluations and verdicts stay linked.
+- If it was Planned:
+  - `plannedAt` keeps the original log time and `plannedSnapshot` keeps the planned values;
+  - `createdAt` becomes the broker open time and the status becomes `open` (or the broker close status if the position is already closed);
+  - the live open pipeline runs, so governance is evaluated against current state and logged with `source = broker_sync`. The planning-time checklist link is kept.
 - Its broker-owned fields are overwritten from the broker, and `tradingAccountId` moves to the broker account.
 - A `brokerTradeLink` is created and `source` becomes `broker_import` or `broker_sync`.
 - If the manual trade had settled P&L into the Manual account, that settlement is **reversed** using the same logic as `deleteTrade`, so P&L isn't counted twice across accounts.
@@ -610,7 +682,8 @@ No raw vendor error text, credential or full account number is ever shown, logge
   - Commission, swap and net P&L rows
   - "Original stop unknown" state
   - "Managed by MT5" in place of close actions
-- **Trade entry form:** account picker when more than one account exists.
+- **Trade entry form:** account picker when more than one account exists, and the "I've placed it / I'm planning it" choice (§6.8).
+- **Planned trades:** Planned section on Home, "Mark as placed" sheet, Not-taken prompt, auto-link Undo, and the plan-vs-execution row on trade detail. The analysis filter changes per MS-008.
 - **Account filter** on Home analytics and History: All accounts / per account. The default is **All accounts** for history and **per account** for balance, drawdown, exposure and portfolio, which can't be meaningfully pooled.
 - **Performance:** `TradeProvider` currently loads all trades and computes analytics on the device. It must switch to:
   - paginated history (cursor);
@@ -664,6 +737,7 @@ No raw vendor error text, credential or full account number is ever shown, logge
    - `trade.tradingAccountId`, `source` and `needsReview`
    - Paginated `GET /trade`
    - Auto-close exclusion
+   - **Planned trades** (§6.8) for all users: placed/planning choice, Mark as placed, Not-taken prompt, and the analysis-filter fix. This ships on its own and fixes today's weekend-planning problem before any MT work.
 2. **File import (free, no credentials):** MT4 and MT5 parsers with a fixture suite, import pipeline, metrics (§9), dedupe and merge UI, Connected accounts screen. Internal, then beta.
 3. **Cloud bridge, history only:** vendor adapter, connect flow, onboarding step, background import. Feature-flagged beta.
 4. **Live sync:** open positions, SL/TP changes, live close pipeline, notifications, reconciliation.
@@ -685,6 +759,8 @@ Each phase is independently shippable, and later phases can be turned off withou
 7. **Prop-firm accounts.** Should Zenlot detect prop accounts (e.g. by server name) and offer that firm's drawdown rules as a separate policy? This depends on per-account policies from the multi-broker PRD.
 8. **Account-level stats default.** On Home, should "All accounts" pool demo and live? (The suggested default excludes demo accounts from pooled stats, with a toggle.)
 9. **Data retention after disconnect.** How long are kept-but-disconnected trades and raw `externalDeals` retained?
+10. **Plan-vs-execution and Not-taken as behavioral signals.** Should entry slippage, lot changes at placement, and a high Not-taken rate feed behavioral reports (e.g. "you size up at placement")?
+11. **"Planning" default heuristic.** What pip distance X pre-selects "Planning" when the market is open? Does the 5-trading-day Not-taken prompt suit swing traders who plan further ahead?
 
 ---
 
@@ -699,6 +775,8 @@ Each phase is independently shippable, and later phases can be turned off withou
 - [ ] Likely duplicates of manual trades are offered for merge. Merging keeps journals, checklists and verdicts, and doesn't double-count P&L.
 - [ ] A position opened on MT appears in Active Trades within 2 min (p95), flagged "needs review", with one push. Its close settles the account balance and drawdown and triggers grading.
 - [ ] Zenlot's auto-close never touches a broker-linked trade, and Zenlot's close endpoints refuse them.
+- [ ] A trade planned in Zenlot on Saturday and placed on MT on Monday results in **one** trade: opened at Monday's fill time, with Saturday kept as `plannedAt`, the journal and checklist kept, and an Undo available.
+- [ ] Planned trades never affect exposure, auto-close, balance, drawdown or analysis. Unplaced ones are prompted after 5 trading days and become Not taken.
 - [ ] Indices and stocks use broker contract specs, and no unknown symbol is sized as forex.
 - [ ] Each connected account has its own balance and drawdown. The Manual account is unaffected by broker trades.
 - [ ] Credentials never appear in DB plaintext, logs, Sentry, queues or analytics. Account deletion deprovisions bridge accounts first.
