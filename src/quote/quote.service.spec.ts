@@ -298,6 +298,79 @@ describe('QuoteService', () => {
     expect(getFMPList).toHaveBeenCalledTimes(1);
   });
 
+  it('returns the price for the requested pair', async () => {
+    fxQuote.fxRate.mockResolvedValue({ price: 1.085 });
+
+    await expect(service.quote('eurusd')).resolves.toEqual({ price: 1.085 });
+    expect(fxQuote.fxRate).toHaveBeenCalledTimes(1);
+    expect(fxQuote.fxRate).toHaveBeenCalledWith({ base: 'EUR', quote: 'USD' });
+  });
+
+  it('rejects a quote symbol that is not a six-letter pair', async () => {
+    await expect(service.quote('EUR')).rejects.toThrow(
+      'Invalid forex symbol: EUR',
+    );
+    expect(fxQuote.fxRate).not.toHaveBeenCalled();
+  });
+
+  it('replaces the forex list when a forced refresh succeeds', async () => {
+    const getFMPList = jest
+      .spyOn(service, 'getFMPList')
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'EURUSD', fromCurrency: 'EUR', toCurrency: 'USD' },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'GBPJPY', fromCurrency: 'GBP', toCurrency: 'JPY' },
+        ]),
+      );
+
+    await service.getAvailableForex();
+
+    await expect(service.refreshAvailableForex()).resolves.toEqual([
+      { symbol: 'GBPJPY', currency: 'JPY' },
+    ]);
+    expect(getFMPList).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous forex list when a forced refresh fails', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(0);
+    const getFMPList = jest
+      .spyOn(service, 'getFMPList')
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'EURUSD', fromCurrency: 'EUR', toCurrency: 'USD' },
+        ]),
+      )
+      .mockRejectedValueOnce(new Error('provider unavailable'));
+
+    await service.getAvailableForex();
+
+    const expiredAt = 48 * 60 * 60 * 1000 + 1;
+    nowSpy.mockReturnValue(expiredAt);
+    await expect(service.refreshAvailableForex()).resolves.toEqual([
+      { symbol: 'EURUSD', currency: 'USD' },
+    ]);
+
+    nowSpy.mockReturnValue(expiredAt + 30 * 1000);
+    await expect(service.getAvailableForex()).resolves.toEqual([
+      { symbol: 'EURUSD', currency: 'USD' },
+    ]);
+    expect(getFMPList).toHaveBeenCalledTimes(2);
+
+    nowSpy.mockRestore();
+  });
+
+  it('throws when a forced refresh fails and no list was cached', async () => {
+    jest.spyOn(service, 'getFMPList').mockRejectedValue(new Error('down'));
+
+    await expect(service.refreshAvailableForex()).rejects.toThrow(
+      'Failed to fetch available forex',
+    );
+  });
+
   it('searches cached forex data', async () => {
     const getFMPList = jest.spyOn(service, 'getFMPList').mockResolvedValue(
       forexList([
