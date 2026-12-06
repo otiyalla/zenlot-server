@@ -49,8 +49,8 @@ describe('EmailService', () => {
     // Repositioned around the discipline/risk OS + a primary CTA button.
     expect(message.html).toContain('risk-management OS');
     expect(message.html).toContain('Open Zenlot');
-    // CTA deep-links into the app (custom scheme → Home via the auth gate).
-    expect(message.html).toContain('href="zenlot://"');
+    // CTA is the zenlot.net/open universal link (the app's auth gate → Home).
+    expect(message.html).toContain('href="https://zenlot.net/open"');
   });
 
   it('sendWelcomeEmail sends French content for fr language', async () => {
@@ -96,6 +96,119 @@ describe('EmailService', () => {
     expect(message.html).not.toContain('Bienvenido');
   });
 
+  it.each([
+    ['en', 'on Instagram', 'We never DM you for money.'],
+    ['fr', 'sur Instagram', 'd’argent en message privé'],
+    ['es', 'en Instagram', 'Nunca te pediremos dinero'],
+  ])(
+    'sendWelcomeEmail links to Instagram with the safety line (%s)',
+    async (language, invite, safety) => {
+      await service.sendWelcomeEmail('user@example.com', 'A', 'B', language);
+
+      const { html } = transport.send.mock.calls[0][0];
+      expect(html).toContain('href="https://www.instagram.com/zenlot_app/"');
+      expect(html).toContain(invite);
+      expect(html).toContain(safety);
+    },
+  );
+
+  const otherEmails: [string, (name: string) => Promise<boolean>][] = [
+    [
+      'password reset',
+      (name) =>
+        service.sendPasswordResetLinkEmail(
+          'user@example.com',
+          'token',
+          name,
+          'en',
+          30,
+        ),
+    ],
+    [
+      'deletion notice',
+      (name) =>
+        service.sendAccountDeletionNotice(
+          'user@example.com',
+          name,
+          'en',
+          30,
+          'UTC',
+        ),
+    ],
+    [
+      'deletion cancelled',
+      (name) =>
+        service.sendAccountDeletionCancelledNotice(
+          'user@example.com',
+          name,
+          'en',
+          'UTC',
+        ),
+    ],
+  ];
+
+  it.each(otherEmails)(
+    'keeps the Instagram link out of %s emails',
+    async (_, send) => {
+      await send('Ana');
+
+      expect(JSON.stringify(transport.send.mock.calls[0][0])).not.toContain(
+        'instagram',
+      );
+    },
+  );
+
+  const hostileName = '<a href="https://evil.example">Verify now</a>';
+
+  it.each([
+    ...otherEmails,
+    [
+      'welcome',
+      (name: string) =>
+        service.sendWelcomeEmail('user@example.com', name, 'B', 'en'),
+    ],
+    [
+      'verification',
+      (name: string) =>
+        service.sendVerificationEmail('user@example.com', '123', name),
+    ],
+  ] as typeof otherEmails)(
+    'does not let a name add a link to %s emails',
+    async (_, send) => {
+      await send(hostileName);
+
+      const { html, subject } = transport.send.mock.calls[0][0];
+      expect(html).toContain('Verify now');
+      expect(`${subject} ${html}`).not.toMatch(/<a href="https:\/\/evil/);
+      expect(`${subject} ${html}`).not.toContain('evil.example');
+    },
+  );
+
+  it.each(['en', 'fr', 'es'])(
+    'does not let a name add a link to the welcome subject (%s)',
+    async (language) => {
+      await service.sendWelcomeEmail(
+        'user@example.com',
+        'Go to evil.com\r\nBcc: x@evil.com',
+        'B',
+        language,
+      );
+
+      const { subject, html } = transport.send.mock.calls[0][0];
+      expect(subject).not.toMatch(/evil\.com|[\r\n@]/);
+      expect(html).not.toContain('evil.com');
+    },
+  );
+
+  it.each(["O'Brien", 'José-María', 'J. R.', '李雷', 'Zoë'])(
+    'keeps the ordinary name %s readable in the welcome subject',
+    async (name) => {
+      await service.sendWelcomeEmail('user@example.com', name, 'B', 'en');
+
+      expect(transport.send.mock.calls[0][0].subject).toContain(`${name} —`);
+    },
+  );
+
   it('sendWelcomeEmail resolves a regional Spanish tag to Spanish', async () => {
     const result = await service.sendWelcomeEmail(
       'user@example.com',
@@ -125,48 +238,144 @@ describe('EmailService', () => {
     expect(message.html).toContain('Welcome to Zenlot, John!');
   });
 
-  it('sendPasswordResentEmail sends Spanish content for es language', async () => {
-    const result = await service.sendPasswordResentEmail(
+  it('sendPasswordResetLinkEmail links to the app reset screen with the token', async () => {
+    const result = await service.sendPasswordResetLinkEmail(
       'user@example.com',
-      'tPass123456',
+      'tok_en-123',
       'John',
-      'es',
+      'en',
+      30,
     );
 
     expect(result).toBe(true);
     expect(transport.send).toHaveBeenCalledTimes(1);
-
     const message = transport.send.mock.calls[0][0];
-    expect(message.subject).toBe(
-      'Confirmación de restablecimiento de contraseña - Zenlot',
-    );
+    expect(message.to).toBe('user@example.com');
+    expect(message.subject).toBe('Reset your Zenlot password');
+    // APP_LINK_URL is unset: the zenlot.net universal link.
     expect(message.html).toContain(
-      'Tu contraseña se ha <strong>restablecido correctamente</strong>',
+      'href="https://zenlot.net/newpassword?token=tok_en-123"',
+    );
+    expect(message.html).toContain('expires in 30 minutes');
+    // No password ever goes out by email.
+    expect(message.html).not.toMatch(/tPass/);
+  });
+
+  it('sanitizes the displayed name while preserving the reset link', async () => {
+    await service.sendPasswordResetLinkEmail(
+      'user@example.com',
+      'test-token',
+      'A <name> example.invalid',
+      'en',
+      30,
+    );
+
+    const { html } = transport.send.mock.calls[0][0];
+    expect(html).toContain('<strong>A name example. invalid</strong>');
+    expect(html).toContain(
+      'href="https://zenlot.net/newpassword?token=test-token"',
     );
   });
 
-  it('sendPasswordResentEmail falls back to English for unsupported language', async () => {
-    const result = await service.sendPasswordResentEmail(
-      'user@example.com',
-      'tPass123456',
-      'John',
-      'de',
+  it('sendPasswordResetLinkEmail honours an APP_LINK_URL override', async () => {
+    (configService.get as jest.Mock).mockImplementation((key: string) =>
+      key === 'APP_LINK_URL'
+        ? 'zenlot://'
+        : key === 'EMAIL_FROM'
+          ? 'noreply@zenlot.app'
+          : undefined,
     );
 
-    expect(result).toBe(true);
-    expect(transport.send).toHaveBeenCalledTimes(1);
+    await service.sendPasswordResetLinkEmail(
+      'user@example.com',
+      'abc',
+      'John',
+      'en',
+      30,
+    );
+
+    expect(transport.send.mock.calls[0][0].html).toContain(
+      'href="zenlot://newpassword?token=abc"',
+    );
+  });
+
+  it.each([
+    ['zenlot://', 'zenlot://open'],
+    ['https://staging-api.zenlot.net/', 'https://staging-api.zenlot.net/open'],
+  ])('sendWelcomeEmail builds the welcome link from %s', async (base, link) => {
+    (configService.get as jest.Mock).mockImplementation((key: string) =>
+      key === 'APP_LINK_URL'
+        ? base
+        : key === 'EMAIL_FROM'
+          ? 'noreply@zenlot.app'
+          : undefined,
+    );
+
+    await service.sendWelcomeEmail('user@example.com', 'John', 'Doe', 'en');
+
+    expect(transport.send.mock.calls[0][0].html).toContain(`href="${link}"`);
+  });
+
+  it('sendPasswordResetLinkEmail sends Spanish content for es language', async () => {
+    await service.sendPasswordResetLinkEmail(
+      'user@example.com',
+      'abc',
+      'John',
+      'es',
+      30,
+    );
 
     const message = transport.send.mock.calls[0][0];
-    expect(message.subject).toBe('Password Reset Confirmation - Zenlot');
-    expect(message.html).toContain(
-      'Your password has been <strong>successfully reset</strong>',
+    expect(message.subject).toBe('Restablece tu contraseña de Zenlot');
+    expect(message.html).toContain('Elegir una nueva contraseña');
+  });
+
+  it('sendPasswordResetLinkEmail falls back to English for unsupported language', async () => {
+    await service.sendPasswordResetLinkEmail(
+      'user@example.com',
+      'abc',
+      'John',
+      'de',
+      30,
     );
+
+    expect(transport.send.mock.calls[0][0].subject).toBe(
+      'Reset your Zenlot password',
+    );
+  });
+
+  it('sendPasswordResetLinkEmail escapes the account name', async () => {
+    await service.sendPasswordResetLinkEmail(
+      'user@example.com',
+      'abc',
+      'Jamie & <Family>',
+      'en',
+      30,
+    );
+
+    const { html } = transport.send.mock.calls[0][0];
+    expect(html).not.toContain('<Family>');
+    expect(html).toContain('<strong>Jamie &amp; Family</strong>');
+  });
+
+  it('sendPasswordResetLinkEmail reports a transport failure as false', async () => {
+    transport.send.mockRejectedValue(new Error('smtp down'));
+
+    await expect(
+      service.sendPasswordResetLinkEmail(
+        'user@example.com',
+        'abc',
+        'John',
+        'en',
+        30,
+      ),
+    ).resolves.toBe(false);
   });
 
   it('escapes untrusted feedback fields before inserting them into HTML', async () => {
     await service.sendFeedbackEmail(
       'attacker@example.com" onmouseover="alert(1)',
-      '<img src=x onerror=alert(1)>',
+      'Jamie & <Family>',
       '<script>alert(1)</script>\n<img src=x onerror=alert(2)>',
       '<a href="javascript:alert(3)">bug</a>',
     );

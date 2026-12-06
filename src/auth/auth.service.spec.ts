@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return, @typescript-eslint/require-await */
-import { AuthService } from './auth.service';
+import {
+  AuthService,
+  PASSWORD_RESET_COOLDOWN_MS,
+  PASSWORD_RESET_TOKEN_TTL_MS,
+  hashPasswordResetToken,
+} from './auth.service';
+import { InvalidPasswordResetTokenError } from '../user/user.service';
 import { JwtService, TokenExpiredError } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
@@ -58,6 +64,7 @@ describe('AuthService', () => {
     prisma = {
       user: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({ authVersion: 8 }),
       },
       refreshToken: {
         create: jest.fn(),
@@ -68,6 +75,12 @@ describe('AuthService', () => {
       pushToken: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      passwordResetToken: {
+        create: jest.fn().mockResolvedValue({}),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUnique: jest.fn(),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: user.id }]),
       $transaction: jest
         .fn()
         .mockImplementation(async (callback: any) => callback(prisma)),
@@ -79,7 +92,7 @@ describe('AuthService', () => {
       resetPassword: jest.fn(),
     };
     emailService = {
-      sendPasswordResentEmail: jest.fn(),
+      sendPasswordResetLinkEmail: jest.fn(),
     };
     configService = {
       get: jest.fn((key: string) => {
@@ -369,6 +382,95 @@ describe('AuthService', () => {
       'signout',
       'server_error',
     );
+  });
+
+  it('bumps the auth version before revoking tokens in the same committed sign-out transaction', async () => {
+    const steps: string[] = [];
+    const tx = {
+      user: {
+        update: jest.fn(async () => {
+          await Promise.resolve();
+          steps.push('user update finished');
+          return { authVersion: 8 };
+        }),
+      },
+      refreshToken: {
+        updateMany: jest.fn(async () => {
+          steps.push('refresh tokens revoked');
+          return { count: 2 };
+        }),
+      },
+    };
+    prisma.$transaction.mockImplementationOnce(
+      async (callback: (client: typeof tx) => Promise<unknown>) => {
+        const result = await callback(tx);
+        steps.push('database committed');
+        return result;
+      },
+    );
+    socketSessions.advanceAuthVersion.mockImplementationOnce(() => {
+      steps.push('socket sessions invalidated');
+    });
+
+    await service.signout(user.id);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(tx.user.update).toHaveBeenCalledTimes(1);
+    expect(tx.user.update).toHaveBeenCalledWith({
+      where: { id: user.id },
+      data: { authVersion: { increment: 1 } },
+      select: { authVersion: true },
+    });
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, isRevoked: false },
+      data: { isRevoked: true, revokedAt: expect.any(Date) },
+    });
+    expect(steps).toEqual([
+      'user update finished',
+      'refresh tokens revoked',
+      'database committed',
+      'socket sessions invalidated',
+    ]);
+    expect(socketSessions.advanceAuthVersion).toHaveBeenCalledWith(user.id, 8);
+  });
+
+  it('does not publish sign-out effects when the transaction fails to commit', async () => {
+    const tx = {
+      user: { update: jest.fn().mockResolvedValue({ authVersion: 8 }) },
+      refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    };
+    const error = new Error('commit failed');
+    prisma.$transaction.mockImplementationOnce(
+      async (callback: (client: typeof tx) => Promise<unknown>) => {
+        await callback(tx);
+        throw error;
+      },
+    );
+
+    await expect(service.signout(user.id)).rejects.toBe(error);
+
+    expect(tx.user.update).toHaveBeenCalledTimes(1);
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+    expect(prisma.pushToken.deleteMany).not.toHaveBeenCalled();
+    expect(analytics.trackUserSignedOut).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'AUTH_SIGNOUT_SUCCESS' }),
+    );
+  });
+
+  it('does not report sign-out when the auth version cannot be bumped', async () => {
+    prisma.user.update.mockRejectedValue(new Error('database unavailable'));
+
+    await expect(service.signout(user.id)).rejects.toThrow(
+      'database unavailable',
+    );
+    expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+    expect(prisma.pushToken.deleteMany).not.toHaveBeenCalled();
+    expect(analytics.trackUserSignedOut).not.toHaveBeenCalled();
   });
 
   it("removes the user's push tokens on sign-out", async () => {
@@ -757,25 +859,282 @@ describe('AuthService', () => {
     });
   });
 
-  it('resetPassword passes user language to sendPasswordResentEmail', async () => {
-    userService.findByEmail.mockResolvedValue({
+  describe('password reset link', () => {
+    const account = {
       id: user.id,
       email: user.email,
       fname: 'Jane',
       language: 'fr',
+      authVersion: user.authVersion,
+    };
+    // Lets the background reset job settle with the mocked dependencies.
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    beforeEach(() => {
+      userService.resetPassword.mockResolvedValue({ id: user.id });
+      emailService.sendPasswordResetLinkEmail.mockResolvedValue(true);
     });
-    userService.resetPassword.mockResolvedValue({ id: user.id });
-    emailService.sendPasswordResentEmail.mockResolvedValue(true);
 
-    const result = await service.resetPassword(user.email);
+    afterEach(() => {
+      jest.useRealTimers();
+    });
 
-    expect(result).toBe(true);
+    describe('requestPasswordReset', () => {
+      it('stores a hashed, expiring token, then emails the raw token', async () => {
+        jest.useFakeTimers({
+          now: new Date('2026-11-10T10:00:00Z'),
+          doNotFake: ['setImmediate'],
+        });
+        userService.findByEmail.mockResolvedValue(account);
 
-    expect(emailService.sendPasswordResentEmail).toHaveBeenCalledWith(
-      user.email,
-      expect.stringMatching(/^tPass/),
-      'Jane',
-      'fr',
-    );
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
+        );
+        await flush();
+
+        // Older links for the account are replaced by the new one.
+        expect(prisma.passwordResetToken.deleteMany).toHaveBeenCalledWith({
+          where: { userId: user.id },
+        });
+        const [{ data }] = prisma.passwordResetToken.create.mock.calls[0];
+        expect(data.userId).toBe(user.id);
+        expect(data.expiresAt).toEqual(
+          new Date(Date.now() + PASSWORD_RESET_TOKEN_TTL_MS),
+        );
+
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledWith(
+          user.email,
+          expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+          'Jane',
+          'fr',
+          PASSWORD_RESET_TOKEN_TTL_MS / 60_000,
+        );
+        const [, token] = emailService.sendPasswordResetLinkEmail.mock.calls[0];
+        // Only the hash is persisted.
+        expect(data.tokenHash).toBe(hashPasswordResetToken(token));
+        expect(data.tokenHash).not.toContain(token);
+        // The token is written before the email goes out.
+        expect(
+          prisma.passwordResetToken.create.mock.invocationCallOrder[0],
+        ).toBeLessThan(
+          emailService.sendPasswordResetLinkEmail.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('changes nothing about the account at request time', async () => {
+        userService.findByEmail.mockResolvedValue(account);
+
+        await service.requestPasswordReset(user.email);
+        await flush();
+
+        // No password change, no session revocation.
+        expect(userService.resetPassword).not.toHaveBeenCalled();
+        expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+        expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+      });
+
+      it('answers an unknown email like a sent one, without storing or sending anything', async () => {
+        userService.findByEmail.mockResolvedValue(null);
+
+        await expect(
+          service.requestPasswordReset('nobody@example.com'),
+        ).resolves.toBe(true);
+        await flush();
+
+        expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+      });
+
+      it('does not store or email a link when the account version changed, and allows a retry', async () => {
+        userService.findByEmail.mockResolvedValue(account);
+        prisma.$queryRaw.mockResolvedValueOnce([]);
+
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
+        );
+        await flush();
+        expect(prisma.passwordResetToken.deleteMany).not.toHaveBeenCalled();
+        expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+
+        await service.requestPasswordReset(user.email);
+        await flush();
+        expect(prisma.passwordResetToken.create).toHaveBeenCalledTimes(1);
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+          1,
+        );
+      });
+
+      it.each([true, false])(
+        'acknowledges before looking up the address (registered: %s)',
+        async (registered) => {
+          userService.findByEmail.mockResolvedValue(
+            registered ? account : null,
+          );
+
+          await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+            true,
+          );
+          expect(userService.findByEmail).not.toHaveBeenCalled();
+          expect(prisma.$transaction).not.toHaveBeenCalled();
+          expect(
+            emailService.sendPasswordResetLinkEmail,
+          ).not.toHaveBeenCalled();
+
+          await flush();
+          expect(userService.findByEmail).toHaveBeenCalledWith(user.email);
+          expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+            registered ? 1 : 0,
+          );
+        },
+      );
+
+      it('acknowledges even when the background lookup fails', async () => {
+        userService.findByEmail.mockRejectedValueOnce(
+          new Error('lookup failed'),
+        );
+
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
+        );
+        await flush();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+      });
+
+      it('sends one link per address per cooldown, whatever its casing', async () => {
+        userService.findByEmail.mockResolvedValue(account);
+
+        await service.requestPasswordReset(user.email);
+        await service.requestPasswordReset(user.email.toUpperCase());
+        await flush();
+
+        expect(prisma.passwordResetToken.create).toHaveBeenCalledTimes(1);
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+          1,
+        );
+      });
+
+      it('allows another link once the cooldown has passed', async () => {
+        jest.useFakeTimers({
+          now: new Date('2026-11-10T10:00:00Z'),
+          doNotFake: ['setImmediate'],
+        });
+        userService.findByEmail.mockResolvedValue(account);
+
+        await service.requestPasswordReset(user.email);
+        await flush();
+        jest.setSystemTime(Date.now() + PASSWORD_RESET_COOLDOWN_MS);
+        await service.requestPasswordReset(user.email);
+        await flush();
+
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+          2,
+        );
+      });
+
+      it.each([true, false])(
+        'lifts the cooldown after an email failure (rejected: %s)',
+        async (rejected) => {
+          userService.findByEmail.mockResolvedValue(account);
+          if (rejected) {
+            emailService.sendPasswordResetLinkEmail.mockRejectedValueOnce(
+              new Error('email failed'),
+            );
+          } else {
+            emailService.sendPasswordResetLinkEmail.mockResolvedValueOnce(
+              false,
+            );
+          }
+
+          await service.requestPasswordReset(user.email);
+          await flush();
+          await service.requestPasswordReset(user.email);
+          await flush();
+
+          expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+            2,
+          );
+        },
+      );
+
+      it('sends nothing and lifts the cooldown when the token cannot be stored', async () => {
+        userService.findByEmail.mockResolvedValue(account);
+        const dbError = new Error('db down');
+        prisma.passwordResetToken.create.mockRejectedValueOnce(dbError);
+
+        await expect(service.requestPasswordReset(user.email)).resolves.toBe(
+          true,
+        );
+        await flush();
+        expect(emailService.sendPasswordResetLinkEmail).not.toHaveBeenCalled();
+
+        await service.requestPasswordReset(user.email);
+        await flush();
+        expect(emailService.sendPasswordResetLinkEmail).toHaveBeenCalledTimes(
+          1,
+        );
+      });
+    });
+
+    describe('confirmPasswordReset', () => {
+      const token = 'emailed-token';
+      const validRow = () => ({
+        userId: user.id,
+        usedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      it('sets the password through the token-gated reset', async () => {
+        prisma.passwordResetToken.findUnique.mockResolvedValue(validRow());
+
+        await expect(
+          service.confirmPasswordReset(token, 'new-password-1'),
+        ).resolves.toBe(true);
+
+        expect(prisma.passwordResetToken.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { tokenHash: hashPasswordResetToken(token) },
+          }),
+        );
+        expect(userService.resetPassword).toHaveBeenCalledWith(
+          user.id,
+          'new-password-1',
+          { resetTokenHash: hashPasswordResetToken(token) },
+        );
+        expect(analytics.trackPasswordReset).toHaveBeenCalledWith(user.id);
+        expect(auditService.log).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'PASSWORD_RESET_SUCCESS' }),
+        );
+      });
+
+      it.each([
+        ['unknown', null],
+        ['already used', { ...validRow(), usedAt: new Date() }],
+        ['expired', { ...validRow(), expiresAt: new Date(Date.now() - 1_000) }],
+      ])(
+        'rejects an %s token without touching the password',
+        async (_, row) => {
+          prisma.passwordResetToken.findUnique.mockResolvedValue(row);
+
+          await expect(
+            service.confirmPasswordReset(token, 'new-password-1'),
+          ).rejects.toBeInstanceOf(InvalidPasswordResetTokenError);
+          expect(userService.resetPassword).not.toHaveBeenCalled();
+        },
+      );
+
+      it('surfaces a token spent concurrently as invalid', async () => {
+        prisma.passwordResetToken.findUnique.mockResolvedValue(validRow());
+        userService.resetPassword.mockRejectedValue(
+          new InvalidPasswordResetTokenError(),
+        );
+
+        await expect(
+          service.confirmPasswordReset(token, 'new-password-1'),
+        ).rejects.toBeInstanceOf(InvalidPasswordResetTokenError);
+        expect(analytics.trackPasswordReset).not.toHaveBeenCalled();
+      });
+    });
   });
 });

@@ -15,6 +15,8 @@ printf 'API_IMAGE=%s\n' "$API_IMAGE" > .api-image.env
 dc="docker compose -f docker-compose.staging.yml --env-file .env.staging --env-file .api-image.env"
 $dc pull api
 $dc up -d --remove-orphans
+# Rebind the copied Caddyfile even when Compose sees no service definition changes.
+$dc up -d --no-deps --force-recreate caddy
 
 docker logout ghcr.io
 
