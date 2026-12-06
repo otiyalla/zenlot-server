@@ -26,6 +26,7 @@ import { EmailModule } from './email/email.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { SentryModule, SentryGlobalFilter } from '@sentry/nestjs/setup';
 import { APP_FILTER } from '@nestjs/core';
+import { AdminModule } from './admin/admin.module';
 
 // Run every @Processor on the shared worker connection (see
 // createBullMqConnections) instead of the queue connection.
@@ -100,6 +101,7 @@ function getEnvFilePath(): string[] {
       name: 'deletion',
     }),
     QuoteModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [
