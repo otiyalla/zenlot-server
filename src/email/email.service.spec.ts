@@ -49,8 +49,8 @@ describe('EmailService', () => {
     // Repositioned around the discipline/risk OS + a primary CTA button.
     expect(message.html).toContain('risk-management OS');
     expect(message.html).toContain('Open Zenlot');
-    // CTA deep-links into the app (custom scheme → Home via the auth gate).
-    expect(message.html).toContain('href="zenlot://"');
+    // CTA is the zenlot.net/open universal link (the app's auth gate → Home).
+    expect(message.html).toContain('href="https://zenlot.net/open"');
   });
 
   it('sendWelcomeEmail sends French content for fr language', async () => {
@@ -297,6 +297,23 @@ describe('EmailService', () => {
     expect(transport.send.mock.calls[0][0].html).toContain(
       'href="zenlot://newpassword?token=abc"',
     );
+  });
+
+  it.each([
+    ['zenlot://', 'zenlot://open'],
+    ['https://staging-api.zenlot.net/', 'https://staging-api.zenlot.net/open'],
+  ])('sendWelcomeEmail builds the welcome link from %s', async (base, link) => {
+    (configService.get as jest.Mock).mockImplementation((key: string) =>
+      key === 'APP_LINK_URL'
+        ? base
+        : key === 'EMAIL_FROM'
+          ? 'noreply@zenlot.app'
+          : undefined,
+    );
+
+    await service.sendWelcomeEmail('user@example.com', 'John', 'Doe', 'en');
+
+    expect(transport.send.mock.calls[0][0].html).toContain(`href="${link}"`);
   });
 
   it('sendPasswordResetLinkEmail sends Spanish content for es language', async () => {
