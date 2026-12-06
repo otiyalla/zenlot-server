@@ -56,6 +56,10 @@ every `role = 'admin'` to `trader`. Deploy in this order:
    If an instance that still accepted a client-supplied `role` wrote `admin`
    after the migration ran, re-run the migration's `UPDATE`.
 3. Promote the trusted admin account(s) with `scripts/promote-admin.sql`.
+4. Set `ADMIN_USER_MANAGEMENT_ADMIN_IDS` to the comma-separated UUIDs of those
+   trusted accounts in the API environment. Leave it unset until the role reset
+   and verification are complete. A stored `admin` role is necessary but
+   insufficient: both routes also require the caller's ID on this list.
 
 ## Finding the users to delete
 
@@ -75,6 +79,8 @@ curl -s -X DELETE "$API_URL/admin/users/3f1c2a9e-5b7d-4c1e-9a2b-6d8e0f4a1b2c" \
   -H "Content-Type: application/json" \
   -d '{"confirmEmail": "e2e+signup@zenlot.com"}'
 ```
+
+Copy `confirmEmail` exactly as listed for the target, including capitalization.
 
 Successful response (`200 OK`):
 
@@ -109,6 +115,8 @@ In a single Prisma transaction (all-or-nothing):
    foreign key. `auditLog` rows are kept with `userId = NULL`. `feedback` has
    no foreign key to `user`, so the user's feedback rows (which include their
    email and message) are deleted explicitly just before the user row.
+4. The admin's deletion audit record is written in the same transaction. If
+   the audit write fails, the delete and its related changes roll back.
 
 After the transaction commits:
 
@@ -117,9 +125,7 @@ After the transaction commits:
   no longer load the user.
 - If the user had requested self-service deletion, the pending
   `deletion-<userId>` job is removed from the `deletion` queue.
-- An `ADMIN_USER_HARD_DELETED` row is written to `auditLog`, attributed to the
-  admin, with the deleted user's id, email and counts. `account_deleted` is
-  tracked in analytics, and `AdminService` writes a `warn` log line.
+- `account_deleted` is tracked in analytics, and `AdminService` writes a `warn` log line.
 
 **This cannot be undone.** Take a backup first if there is any doubt.
 

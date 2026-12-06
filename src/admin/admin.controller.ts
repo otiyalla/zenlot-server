@@ -19,6 +19,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { AdminService } from './admin.service';
+import { AdminManagementGuard } from './admin-management.guard';
 import { AdminDeleteUserDto } from './dto/admin-delete-user.dto';
 import { AdminFindUsersDto } from './dto/admin-find-users.dto';
 import { Roles } from '../auth/roles.decorator';
@@ -29,7 +30,7 @@ import { AuthenticatedRequest } from '../user/interfaces/authenticated-request.i
 @ApiTags('Admin')
 @ApiSecurity('access-token')
 @Controller('admin')
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, AdminManagementGuard)
 @Roles(UserRole.ADMIN)
 export class AdminController {
   constructor(private readonly adminService: AdminService) {}
@@ -51,7 +52,7 @@ export class AdminController {
   @ApiOperation({
     summary: 'Immediately and permanently delete a user (admin only)',
     description:
-      "Deletes the user and all of their data now, skipping the 30-day grace period of self-service deletion. This cannot be undone. The request body must repeat the target user's email in confirmEmail.",
+      "Deletes the user and all of their data now, skipping the 30-day grace period of self-service deletion. This cannot be undone. The request body must match the target user's stored email exactly, including its casing.",
   })
   @ApiParam({ name: 'id', required: true, description: 'User id (UUID)' })
   @ApiResponse({

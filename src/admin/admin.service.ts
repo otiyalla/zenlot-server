@@ -8,7 +8,6 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuditService } from '../audit/audit.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 import { UserRole } from '../auth/roles.constants';
@@ -63,7 +62,6 @@ export class AdminService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditService: AuditService,
     private readonly analytics: AnalyticsService,
     private readonly socketSessions: SocketSessionRegistry,
     @InjectQueue('deletion') private readonly deletionQueue: Queue,
@@ -114,9 +112,7 @@ export class AdminService {
           throw new NotFoundException('User not found');
         }
 
-        if (
-          user.email.trim().toLowerCase() !== confirmEmail.trim().toLowerCase()
-        ) {
+        if (user.email !== confirmEmail.trim()) {
           throw new BadRequestException(
             'confirmEmail does not match the email of the user being deleted',
           );
@@ -142,20 +138,36 @@ export class AdminService {
         });
         await tx.user.delete({ where: { id: user.id } });
 
-        return {
-          authVersion: user.authVersion,
-          result: {
-            id: user.id,
-            email: user.email,
-            deleted: {
-              journals,
-              trades,
-              refreshTokens,
-              feedback: feedback.count,
-            },
-            detachedJournals: detachedJournals.count,
-          } satisfies AdminDeleteUserResult,
+        const result: AdminDeleteUserResult = {
+          id: user.id,
+          email: user.email,
+          deleted: {
+            journals,
+            trades,
+            refreshTokens,
+            feedback: feedback.count,
+          },
+          detachedJournals: detachedJournals.count,
         };
+
+        // An irreversible deletion must not commit without its audit record.
+        await tx.auditLog.create({
+          data: {
+            userId: actor.id,
+            action: 'ADMIN_USER_HARD_DELETED',
+            resource: 'user',
+            resourceId: result.id,
+            changes: {
+              email: result.email,
+              deleted: result.deleted,
+              detachedJournals: result.detachedJournals,
+            },
+            ipAddress: context.ipAddress ?? 'Unavailable',
+            userAgent: context.userAgent ?? 'Unknown',
+          },
+        });
+
+        return { authVersion: user.authVersion, result };
       },
     );
 
@@ -164,19 +176,6 @@ export class AdminService {
     this.socketSessions.advanceAuthVersion(result.id, authVersion + 1);
     await this.cancelScheduledDeletion(result.id);
 
-    await this.auditService.log({
-      userId: actor.id,
-      action: 'ADMIN_USER_HARD_DELETED',
-      resource: 'user',
-      resourceId: result.id,
-      changes: {
-        email: result.email,
-        deleted: result.deleted,
-        detachedJournals: result.detachedJournals,
-      },
-      ipAddress: context.ipAddress,
-      userAgent: context.userAgent,
-    });
     this.analytics.trackAccountDeleted(result.id);
 
     this.logger.warn(

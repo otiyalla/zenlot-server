@@ -8,7 +8,6 @@ import { Test } from '@nestjs/testing';
 import { getQueueToken } from '@nestjs/bullmq';
 import { AdminService } from './admin.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuditService } from '../audit/audit.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 
@@ -34,9 +33,9 @@ describe('AdminService', () => {
     refreshToken: { count: jest.Mock };
     feedback: { deleteMany: jest.Mock };
     user: { delete: jest.Mock };
+    auditLog: { create: jest.Mock };
   };
   let prisma: { user: { findMany: jest.Mock }; $transaction: jest.Mock };
-  let audit: { log: jest.Mock };
   let analytics: { trackAccountDeleted: jest.Mock };
   let sockets: { advanceAuthVersion: jest.Mock };
   let scheduledJob: { remove: jest.Mock } | undefined;
@@ -77,6 +76,7 @@ describe('AdminService', () => {
         deleteMany: jest.fn(record('feedback.deleteMany', { count: 2 })),
       },
       user: { delete: jest.fn(record('user.delete', target)) },
+      auditLog: { create: jest.fn(record('audit.create', {})) },
     };
     prisma = {
       user: { findMany: jest.fn() },
@@ -84,7 +84,6 @@ describe('AdminService', () => {
         fn(tx),
       ),
     };
-    audit = { log: jest.fn().mockResolvedValue(undefined) };
     analytics = { trackAccountDeleted: jest.fn() };
     sockets = { advanceAuthVersion: jest.fn().mockReturnValue(0) };
     scheduledJob = undefined;
@@ -94,7 +93,6 @@ describe('AdminService', () => {
       providers: [
         AdminService,
         { provide: PrismaService, useValue: prisma },
-        { provide: AuditService, useValue: audit },
         { provide: AnalyticsService, useValue: analytics },
         { provide: SocketSessionRegistry, useValue: sockets },
         { provide: getQueueToken('deletion'), useValue: queue },
@@ -111,14 +109,14 @@ describe('AdminService', () => {
     it('locks the target, detaches foreign journals, then deletes the user in one transaction', async () => {
       const result = await service.hardDeleteUser(
         TARGET_ID,
-        'e2e+signup@zenlot.com',
+        target.email,
         admin,
       );
 
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(calls[0]).toBe('lock');
       expect(calls[1]).toBe('journal.detach');
-      expect(calls[calls.length - 1]).toBe('user.delete');
+      expect(calls.slice(-2)).toEqual(['user.delete', 'audit.create']);
       const [sql] = tx.$queryRaw.mock.calls[0] as [TemplateStringsArray];
       expect(sql.join('?')).toMatch(/FOR UPDATE/);
       expect(tx.user.delete).toHaveBeenCalledWith({ where: { id: TARGET_ID } });
@@ -180,16 +178,21 @@ describe('AdminService', () => {
         userAgent: 'curl',
       });
 
-      expect(audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(tx.auditLog.create).toHaveBeenCalledWith({
+        data: {
           userId: ADMIN_ID,
           action: 'ADMIN_USER_HARD_DELETED',
           resource: 'user',
           resourceId: TARGET_ID,
           ipAddress: '10.0.0.1',
           userAgent: 'curl',
-        }),
-      );
+          changes: {
+            email: target.email,
+            deleted: { journals: 3, trades: 2, refreshTokens: 1, feedback: 2 },
+            detachedJournals: 1,
+          },
+        },
+      });
       expect(analytics.trackAccountDeleted).toHaveBeenCalledWith(TARGET_ID);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining(
@@ -205,7 +208,7 @@ describe('AdminService', () => {
         service.hardDeleteUser(TARGET_ID, target.email, admin),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(calls).toEqual(['lock']);
-      expect(audit.log).not.toHaveBeenCalled();
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
     });
 
     it('refuses when confirmEmail does not match the locked row', async () => {
@@ -214,6 +217,27 @@ describe('AdminService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(calls).toEqual(['lock']);
       expect(sockets.advanceAuthVersion).not.toHaveBeenCalled();
+    });
+
+    it('refuses a case-only mismatch without writing or deleting anything', async () => {
+      await expect(
+        service.hardDeleteUser(TARGET_ID, target.email.toLowerCase(), admin),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(calls).toEqual(['lock']);
+      expect(tx.user.delete).not.toHaveBeenCalled();
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('propagates an audit write failure and skips all post-commit side effects', async () => {
+      const error = new Error('audit write failed');
+      tx.auditLog.create.mockRejectedValueOnce(error);
+      await expect(
+        service.hardDeleteUser(TARGET_ID, target.email, admin),
+      ).rejects.toBe(error);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(sockets.advanceAuthVersion).not.toHaveBeenCalled();
+      expect(queue.getJob).not.toHaveBeenCalled();
+      expect(analytics.trackAccountDeleted).not.toHaveBeenCalled();
     });
 
     it('refuses to let an admin delete their own account', async () => {
