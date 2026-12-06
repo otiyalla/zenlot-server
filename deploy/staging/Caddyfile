@@ -9,7 +9,15 @@
 	}
 	handle /.well-known/apple-app-site-association {
 		header Content-Type application/json
-		respond `{"applinks":{"details":[{"appIDs":["6H363UGR88.com.zenlot.app"],"components":[{"/":"/newpassword"},{"/":"/newpassword/*"}]}]}}` 200
+		respond `{"applinks":{"details":[{"appIDs":["6H363UGR88.com.zenlot.app"],"components":[{"/":"/newpassword"},{"/":"/newpassword/*"},{"/":"/open"}]}]}}` 200
+	}
+	handle /open {
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control no-store
+		header Referrer-Policy no-referrer
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+		respond `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Open Zenlot staging</title></head><body><main><h1>Open Zenlot staging</h1><p>Open this link on a phone with the Zenlot staging preview installed.</p><p><a href="zenlot://open">Open Zenlot</a></p></main></body></html>` 200
 	}
 	@resetLink path /newpassword /newpassword/*
 	handle @resetLink {

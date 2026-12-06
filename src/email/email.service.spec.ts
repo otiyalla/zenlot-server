@@ -299,10 +299,13 @@ describe('EmailService', () => {
     );
   });
 
-  it('sendWelcomeEmail honours an APP_LINK_URL override', async () => {
+  it.each([
+    ['zenlot://', 'zenlot://open'],
+    ['https://staging-api.zenlot.net/', 'https://staging-api.zenlot.net/open'],
+  ])('sendWelcomeEmail builds the welcome link from %s', async (base, link) => {
     (configService.get as jest.Mock).mockImplementation((key: string) =>
       key === 'APP_LINK_URL'
-        ? 'zenlot://'
+        ? base
         : key === 'EMAIL_FROM'
           ? 'noreply@zenlot.app'
           : undefined,
@@ -310,9 +313,7 @@ describe('EmailService', () => {
 
     await service.sendWelcomeEmail('user@example.com', 'John', 'Doe', 'en');
 
-    expect(transport.send.mock.calls[0][0].html).toContain(
-      'href="zenlot://open"',
-    );
+    expect(transport.send.mock.calls[0][0].html).toContain(`href="${link}"`);
   });
 
   it('sendPasswordResetLinkEmail sends Spanish content for es language', async () => {
