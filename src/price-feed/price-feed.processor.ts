@@ -5,7 +5,21 @@ import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import axios from 'axios';
 import { Job } from 'bullmq';
-import { config } from 'src/config/config.constant';
+
+const FMP_QUOTE_URL = 'https://financialmodelingprep.com/stable/quote';
+const FMP_QUOTE_TIMEOUT_MS = 10_000;
+type ForexQuote = { symbol: string; price: number } & Record<string, unknown>;
+
+function isQuoteFor(value: unknown, symbol: string): value is ForexQuote {
+  if (!value || typeof value !== 'object') return false;
+  const quote = value as Record<string, unknown>;
+  return (
+    quote.symbol === symbol &&
+    typeof quote.price === 'number' &&
+    Number.isFinite(quote.price) &&
+    quote.price > 0
+  );
+}
 
 @Processor('price-feed')
 export class PriceFeedProcessor extends WorkerHost implements OnModuleDestroy {
@@ -47,27 +61,50 @@ export class PriceFeedProcessor extends WorkerHost implements OnModuleDestroy {
   }
 
   async process(job: Job<{ symbol: string }>): Promise<unknown> {
-    const { name } = job;
+    if (job.name !== 'price-feed') return null;
 
-    if (name === 'price-feed') {
-      const symbol = job.data.symbol;
-      try {
-        const url = `https://financialmodelingprep.com/api/v3/fx/${symbol}?apikey=${config.fmp_api_key}`;
-        const response = await axios.get<unknown>(url);
-
-        // Publish the price to the Redis channel
-        const { data } = response; // Adjust based on actual API response structure
-        await this.publisher.publish('price-feed', JSON.stringify(data));
-        return data;
-      } catch (error) {
-        this.logger.error(`Error fetching price for ${symbol}`, error);
-        Sentry.captureException(error, {
-          extra: { symbol, context: 'PriceFeedProcessor' },
-        });
-        throw error; // Re-throw to let Bull handle retries or failures
-      }
+    const symbol = job.data.symbol?.trim().toUpperCase();
+    if (!symbol || !/^[A-Z]{6}$/.test(symbol)) {
+      throw new Error('Invalid price-feed currency pair');
     }
-    return null;
+
+    const apiKey = this.configService.get<string>('FMP_API_KEY')?.trim();
+    if (!apiKey) throw new Error('Price feed requires FMP_API_KEY');
+
+    let response: unknown;
+    try {
+      ({ data: response } = await axios.get<unknown>(FMP_QUOTE_URL, {
+        params: { symbol, apikey: apiKey },
+        timeout: FMP_QUOTE_TIMEOUT_MS,
+        maxRedirects: 0,
+      }));
+    } catch (error) {
+      // Axios errors can include the API key in their request configuration.
+      const status = axios.isAxiosError(error) && error.response?.status;
+      const failure = new Error(
+        typeof status === 'number'
+          ? `FMP quote request failed (HTTP ${status})`
+          : 'FMP quote request failed',
+      );
+      this.logger.error(`${failure.message} for ${symbol}`);
+      Sentry.captureException(failure, {
+        extra: { symbol, context: 'PriceFeedProcessor' },
+      });
+      throw failure;
+    }
+
+    const quotes = Array.isArray(response)
+      ? response.filter((item: unknown): item is ForexQuote =>
+          isQuoteFor(item, symbol),
+        )
+      : [];
+    if (quotes.length === 0) {
+      throw new Error(`FMP returned no valid quote for ${symbol}`);
+    }
+
+    // Keep the existing array payload and Redis channel used by the gateway.
+    await this.publisher.publish('price-feed', JSON.stringify(quotes));
+    return quotes;
   }
 
   onModuleDestroy() {
