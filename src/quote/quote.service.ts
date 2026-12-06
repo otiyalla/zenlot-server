@@ -2,7 +2,6 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import axios from 'axios';
 import { AvailableSymbols, fmpList } from './dto/quote-list.dto';
-import { Server } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
 import {
   Currencies,
@@ -55,8 +54,6 @@ export class QuoteService {
   // A provider outage may temporarily use a known-good rate, but never allow
   // that fallback to become an indefinitely refreshed value.
   private static readonly FX_RATE_MAX_STALE_MS = 60 * 60 * 1000; // 1 hour
-
-  server: Server;
 
   constructor(
     @Inject(FX_QUOTE) private readonly fxQuote: FxQuote,
