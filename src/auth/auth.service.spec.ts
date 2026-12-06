@@ -64,6 +64,7 @@ describe('AuthService', () => {
     prisma = {
       user: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({ authVersion: 8 }),
       },
       refreshToken: {
         create: jest.fn(),
@@ -381,6 +382,95 @@ describe('AuthService', () => {
       'signout',
       'server_error',
     );
+  });
+
+  it('bumps the auth version before revoking tokens in the same committed sign-out transaction', async () => {
+    const steps: string[] = [];
+    const tx = {
+      user: {
+        update: jest.fn(async () => {
+          await Promise.resolve();
+          steps.push('user update finished');
+          return { authVersion: 8 };
+        }),
+      },
+      refreshToken: {
+        updateMany: jest.fn(async () => {
+          steps.push('refresh tokens revoked');
+          return { count: 2 };
+        }),
+      },
+    };
+    prisma.$transaction.mockImplementationOnce(
+      async (callback: (client: typeof tx) => Promise<unknown>) => {
+        const result = await callback(tx);
+        steps.push('database committed');
+        return result;
+      },
+    );
+    socketSessions.advanceAuthVersion.mockImplementationOnce(() => {
+      steps.push('socket sessions invalidated');
+    });
+
+    await service.signout(user.id);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(tx.user.update).toHaveBeenCalledTimes(1);
+    expect(tx.user.update).toHaveBeenCalledWith({
+      where: { id: user.id },
+      data: { authVersion: { increment: 1 } },
+      select: { authVersion: true },
+    });
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, isRevoked: false },
+      data: { isRevoked: true, revokedAt: expect.any(Date) },
+    });
+    expect(steps).toEqual([
+      'user update finished',
+      'refresh tokens revoked',
+      'database committed',
+      'socket sessions invalidated',
+    ]);
+    expect(socketSessions.advanceAuthVersion).toHaveBeenCalledWith(user.id, 8);
+  });
+
+  it('does not publish sign-out effects when the transaction fails to commit', async () => {
+    const tx = {
+      user: { update: jest.fn().mockResolvedValue({ authVersion: 8 }) },
+      refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    };
+    const error = new Error('commit failed');
+    prisma.$transaction.mockImplementationOnce(
+      async (callback: (client: typeof tx) => Promise<unknown>) => {
+        await callback(tx);
+        throw error;
+      },
+    );
+
+    await expect(service.signout(user.id)).rejects.toBe(error);
+
+    expect(tx.user.update).toHaveBeenCalledTimes(1);
+    expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+    expect(prisma.pushToken.deleteMany).not.toHaveBeenCalled();
+    expect(analytics.trackUserSignedOut).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'AUTH_SIGNOUT_SUCCESS' }),
+    );
+  });
+
+  it('does not report sign-out when the auth version cannot be bumped', async () => {
+    prisma.user.update.mockRejectedValue(new Error('database unavailable'));
+
+    await expect(service.signout(user.id)).rejects.toThrow(
+      'database unavailable',
+    );
+    expect(socketSessions.advanceAuthVersion).not.toHaveBeenCalled();
+    expect(prisma.pushToken.deleteMany).not.toHaveBeenCalled();
+    expect(analytics.trackUserSignedOut).not.toHaveBeenCalled();
   });
 
   it("removes the user's push tokens on sign-out", async () => {
