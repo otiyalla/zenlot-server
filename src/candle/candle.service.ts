@@ -278,24 +278,31 @@ export class CandleService {
       bars.some(
         (bar) => bar.ts >= now - duration - NEW_BAR_GRACE_MS && bar.ts <= now,
       );
-    let expected = 0;
-    for (let start = historyFrom; start <= now; start += duration) {
-      if (
-        !isRegularlyClosed(pair, start) ||
-        !isRegularlyClosed(pair, start + duration - 1)
-      ) {
-        expected += 1;
+    const tradesDuring = (start: number) =>
+      !isRegularlyClosed(pair, start) ||
+      !isRegularlyClosed(pair, start + duration - 1);
+    const complete = (bars: Candle[]) => {
+      if (!isFresh(bars)) return false;
+      const scheduled: number[] = [];
+      for (let start = historyFrom; start <= now; start += duration) {
+        if (tradesDuring(start)) scheduled.push(start);
       }
-    }
-    const complete = (bars: Candle[]) =>
-      isFresh(bars) &&
-      new Set(bars.map((bar) => bar.ts)).size >=
-        Math.max(2, Math.ceil(expected * MIN_HISTORY_COVERAGE)) &&
-      // Accept legitimate calendar gaps but never replace the visible chart
-      // with a partial recent slice from a plan that cannot backfill history.
-      bars[0].ts <=
-        historyFrom +
-          duration * (DEFAULT_BAR_COUNT * (1 - MIN_HISTORY_COVERAGE));
+      const openBars = bars.filter((bar) => tradesDuring(bar.ts));
+      const count = new Set(openBars.map((bar) => bar.ts)).size;
+      const minCount = Math.max(
+        2,
+        Math.ceil(scheduled.length * MIN_HISTORY_COVERAGE),
+      );
+      // Use trading slots for both coverage checks: a window starting Saturday
+      // can be complete even when its first bar is on Sunday evening.
+      const leadingAllowance = Math.floor(
+        scheduled.length * (1 - MIN_HISTORY_COVERAGE),
+      );
+      const earliestCoveredBy = scheduled[leadingAllowance] ?? historyFrom;
+      return (
+        count >= minCount && openBars[0].ts <= earliestCoveredBy + duration
+      );
+    };
     const candidates = this.providers.filter((provider) =>
       provider.isConfigured(),
     );

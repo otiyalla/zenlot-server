@@ -191,6 +191,21 @@ describe('Automatic candle failover', () => {
     );
   });
 
+  it('accepts full backup history when the window starts during the weekend', async () => {
+    const { primary, backup, service, candles } = fixture();
+    const reopen = Date.UTC(2026, 11, 6, 22); // Sunday, 5 p.m. New York
+    primary.fetchCandles.mockRejectedValue(new Error('recent data denied'));
+    backup.fetchCandles.mockImplementation((_pair, _timeframe, from, to) =>
+      Promise.resolve(candles(Math.max(from, reopen), to)),
+    );
+    await expect(service.getLiveUpdate('EURUSD', 'M15')).resolves.toMatchObject(
+      {
+        source: 'oanda',
+        stale: false,
+      },
+    );
+  });
+
   it('switches when primary responds successfully but returns stale candles', async () => {
     const { primary, service, candles } = fixture();
     primary.fetchCandles.mockResolvedValue(
