@@ -25,7 +25,7 @@ import { SocketSessionModule } from '../auth/socket-session.module';
     OandaCandleProvider,
     MassiveCandleProvider,
     {
-      // Ordered fallback chain: Massive (primary) -> TwelveData -> OANDA.
+      // Prefer a like-for-like bid backup when explicitly enabled.
       provide: CANDLE_PROVIDERS,
       inject: [
         TwelveDataCandleProvider,
@@ -36,7 +36,11 @@ import { SocketSessionModule } from '../auth/socket-session.module';
         twelveData: TwelveDataCandleProvider,
         oanda: OandaCandleProvider,
         massive: MassiveCandleProvider,
-      ): CandleProvider[] => [massive, twelveData, oanda],
+      ): CandleProvider[] =>
+        process.env.CANDLE_FAILOVER_ENABLED === 'true' &&
+        oanda.source === 'oanda-bid'
+          ? [massive, oanda, twelveData]
+          : [massive, twelveData, oanda],
     },
     CandleService,
     CandleLiveService,

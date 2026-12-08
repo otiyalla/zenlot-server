@@ -24,6 +24,7 @@ const DAILY_BUDGET: Record<CandleSource, number> = {
   massive: 0,
   twelvedata: 800,
   oanda: 0,
+  'oanda-bid': 0,
 };
 
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;

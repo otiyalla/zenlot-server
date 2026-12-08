@@ -17,7 +17,7 @@ const NEW_YORK_TIME = new Intl.DateTimeFormat('en-US', {
   hourCycle: 'h23',
 });
 
-function isForexWeekend(timestamp: number): boolean {
+export function isForexWeekend(timestamp: number): boolean {
   const parts = NEW_YORK_TIME.formatToParts(timestamp);
   const day = parts.find((part) => part.type === 'weekday')?.value;
   const hour = Number(parts.find((part) => part.type === 'hour')?.value);

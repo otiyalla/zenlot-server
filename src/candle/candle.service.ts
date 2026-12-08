@@ -16,7 +16,7 @@ import {
 } from './interface/candle.interface';
 import { normalizePair } from './util/symbol.util';
 import { timeframeSpec } from './util/timeframe.util';
-import { detectGaps } from './util/gap-detection.util';
+import { detectGaps, isForexWeekend } from './util/gap-detection.util';
 import { ProviderBudget } from './util/provider-budget';
 
 export interface CandleDto {
@@ -36,6 +36,7 @@ export interface CandleSeries {
   precision: number;
   candles: CandleDto[];
   source?: CandleSource;
+  stale?: boolean;
 }
 
 export interface LiveCandleUpdate {
@@ -44,6 +45,7 @@ export interface LiveCandleUpdate {
   /** Ordered recent bars, including corrections to already displayed bars. */
   bars: CandleDto[];
   source?: CandleSource;
+  stale?: boolean;
 }
 
 interface FetchResult {
@@ -57,6 +59,27 @@ const DEFAULT_BAR_COUNT = 300;
 const MAX_BAR_COUNT = 300;
 /** Upsert chunk size to keep transactions bounded. */
 const UPSERT_CHUNK = 200;
+const LIVE_WINDOW_TOLERANCE_MS = 30_000;
+const NEW_BAR_GRACE_MS = 5 * 60_000;
+const MIN_HISTORY_COVERAGE = 0.75;
+const METALS = /^(XAU|XAG)/;
+const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: 'numeric',
+  hourCycle: 'h23',
+});
+
+function isRegularlyClosed(pair: string, time: number): boolean {
+  return (
+    isForexWeekend(time) ||
+    (METALS.test(pair) && NEW_YORK_CLOCK.format(time) === '17')
+  );
+}
+
+const RECOVERY_PROBE_MS = 15 * 60_000;
+const RECOVERY_CACHE_SIZE = 2_000;
+const RECOVERY_CONFIRMATIONS = 2;
+
 const INTERIOR_RETRY_MS = 60 * 60 * 1000;
 const MAX_INTERIOR_FILLS = 3;
 const MAX_INTERIOR_RETRY_KEYS = 2_000;
@@ -86,6 +109,10 @@ export class CandleService {
     Promise<LiveCandleUpdate | null>
   >();
   private readonly interiorRetry = new Map<string, number>();
+  private readonly recovery = new Map<
+    string,
+    { nextAt: number; successes: number }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -156,12 +183,28 @@ export class CandleService {
   ): Promise<CandleSeries> {
     // Select from the whole cache, not from the requested page. Otherwise
     // scrolling back can pick a different provider than the live update.
-    const head = await this.prisma.candle.findFirst({
-      where: { pair, timeframe },
-      orderBy: { ts: 'desc' },
-      select: { source: true },
-    });
+    const enabled = process.env.CANDLE_FAILOVER_ENABLED === 'true';
+    const active = enabled
+      ? await this.prisma.candleFeed.findUnique({
+          where: { pair_timeframe: { pair, timeframe } },
+          select: { source: true },
+        })
+      : undefined;
+    const head =
+      active ??
+      (await this.prisma.candle.findFirst({
+        where: { pair, timeframe },
+        orderBy: [{ ts: 'desc' }, { updatedAt: 'desc' }],
+        select: { source: true },
+      }));
     let source = this.providers.find((p) => p.source === head?.source)?.source;
+    if (
+      enabled &&
+      to >= now - LIVE_WINDOW_TOLERANCE_MS &&
+      !isRegularlyClosed(pair, now)
+    ) {
+      return this.loadResilientSeries(pair, timeframe, from, to, now, source);
+    }
     let existing = await this.readRange(pair, timeframe, from, to, source);
     const barMs = timeframeSpec(timeframe).durationMs;
 
@@ -202,12 +245,210 @@ export class CandleService {
     }
     if (repairs)
       existing = await this.readRange(pair, timeframe, from, to, source);
+    return this.toSeries(
+      pair,
+      timeframe,
+      existing,
+      source,
+      enabled && to >= now - LIVE_WINDOW_TOLERANCE_MS ? false : undefined,
+    );
+  }
+
+  private async loadResilientSeries(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    now: number,
+    source?: CandleSource,
+  ): Promise<CandleSeries> {
+    const duration = timeframeSpec(timeframe).durationMs;
+    const freshFrom = now - 3 * duration;
+    const historyFrom = now - DEFAULT_BAR_COUNT * duration;
+    const cached = source
+      ? await this.readRange(pair, timeframe, from, to, source)
+      : [];
+    const requiresHistory =
+      to - from > 3 * duration &&
+      (!cached.length || cached[0].ts - from >= duration);
+    // Live subscribers only need three bars; a full REST window still needs
+    // history even when the provider already has those three bars cached.
+    const refreshFrom = requiresHistory ? Math.min(from, freshFrom) : freshFrom;
+    const isFresh = (bars: Candle[]) =>
+      bars.some(
+        (bar) => bar.ts >= now - duration - NEW_BAR_GRACE_MS && bar.ts <= now,
+      );
+    let expected = 0;
+    for (let start = historyFrom; start <= now; start += duration) {
+      if (
+        !isRegularlyClosed(pair, start) ||
+        !isRegularlyClosed(pair, start + duration - 1)
+      ) {
+        expected += 1;
+      }
+    }
+    const complete = (bars: Candle[]) =>
+      isFresh(bars) &&
+      new Set(bars.map((bar) => bar.ts)).size >=
+        Math.max(2, Math.ceil(expected * MIN_HISTORY_COVERAGE)) &&
+      // Accept legitimate calendar gaps but never replace the visible chart
+      // with a partial recent slice from a plan that cannot backfill history.
+      bars[0].ts <=
+        historyFrom +
+          duration * (DEFAULT_BAR_COUNT * (1 - MIN_HISTORY_COVERAGE));
+    const candidates = this.providers.filter((provider) =>
+      provider.isConfigured(),
+    );
+    const active = candidates.find((provider) => provider.source === source);
+    const result = active
+      ? await this.fetchFromProviders(
+          pair,
+          timeframe,
+          refreshFrom,
+          now,
+          active.source,
+        )
+      : null;
+    if (result && isFresh(result.candles)) {
+      await this.upsertCandles(pair, timeframe, result.candles, result.source);
+      const recovered = await this.tryRecovery(
+        pair,
+        timeframe,
+        historyFrom,
+        now,
+        candidates[0]?.source,
+        result.source,
+        complete,
+      );
+      const selected = recovered ?? result.source;
+      return this.toSeries(
+        pair,
+        timeframe,
+        await this.readRange(pair, timeframe, from, to, selected),
+        selected,
+        false,
+      );
+    }
+    for (const provider of candidates) {
+      if (provider.source === active?.source) continue;
+      const backup = await this.fetchFromProviders(
+        pair,
+        timeframe,
+        historyFrom,
+        now,
+        provider.source,
+      );
+      if (!backup || !complete(backup.candles)) continue;
+      await this.activateFeed(pair, timeframe, backup);
+      return this.toSeries(
+        pair,
+        timeframe,
+        await this.readRange(pair, timeframe, from, to, backup.source),
+        backup.source,
+        false,
+      );
+    }
+    // A partial or delayed response is not a substitute for fresh data.
+    // A live socket still needs to tell an open chart that data is delayed even
+    // after its most recent cached bar ages out of the short poll window.
+    if (!cached.length && source && to - from <= 3 * duration) {
+      const args = {
+        where: { pair, timeframe, source, ts: { lte: new Date(to) } },
+        orderBy: { ts: 'desc' as const },
+      };
+      const [legacy, isolated] = await Promise.all([
+        this.prisma.candle.findFirst(args),
+        this.prisma.candleProviderBar.findFirst(args),
+      ]);
+      const last =
+        isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
+      if (
+        last &&
+        hasValidPrices({
+          ...last,
+          ts: +last.ts,
+          volume: last.volume ?? undefined,
+        })
+      ) {
+        cached.push({
+          ...last,
+          ts: +last.ts,
+          volume: last.volume ?? undefined,
+        });
+      }
+    }
+    return this.toSeries(pair, timeframe, cached, source, true);
+  }
+
+  private async tryRecovery(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    now: number,
+    primary: CandleSource | undefined,
+    active: CandleSource,
+    complete: (bars: Candle[]) => boolean,
+  ): Promise<CandleSource | undefined> {
+    if (!primary || primary === active) return;
+    const key = `${pair}:${timeframe}`;
+    const state = this.recovery.get(key);
+    if (state && state.nextAt > now) return;
+    if (this.recovery.size >= RECOVERY_CACHE_SIZE && !state) {
+      const oldest = this.recovery.keys().next();
+      if (!oldest.done) this.recovery.delete(oldest.value);
+    }
+    const probe = await this.fetchFromProviders(
+      pair,
+      timeframe,
+      from,
+      now,
+      primary,
+    );
+    const successes =
+      probe && complete(probe.candles) ? (state?.successes ?? 0) + 1 : 0;
+    this.recovery.set(key, { nextAt: now + RECOVERY_PROBE_MS, successes });
+    if (probe && successes >= RECOVERY_CONFIRMATIONS) {
+      await this.activateFeed(pair, timeframe, probe);
+      return primary;
+    }
+  }
+
+  private async activateFeed(
+    pair: string,
+    timeframe: Timeframe,
+    result: FetchResult,
+  ): Promise<void> {
+    // Stage the new feed's data before publishing its source. Both providers'
+    // history remains separate, so a failed write can't poison the old source.
+    await this.upsertCandles(pair, timeframe, result.candles, result.source);
+    await this.prisma.candleFeed.upsert({
+      where: { pair_timeframe: { pair, timeframe } },
+      create: { pair, timeframe, source: result.source },
+      update: { source: result.source },
+    });
+    this.recovery.set(`${pair}:${timeframe}`, {
+      nextAt: Date.now() + RECOVERY_PROBE_MS,
+      successes: 0,
+    });
+    this.logger.log(
+      `Chart feed for ${pair} ${timeframe} is now ${result.source}`,
+    );
+  }
+
+  private toSeries(
+    pair: string,
+    timeframe: Timeframe,
+    bars: Candle[],
+    source?: CandleSource,
+    stale?: boolean,
+  ): CandleSeries {
     return {
       symbol: pair,
       timeframe,
       precision: this.precisionFor(pair),
       source,
-      candles: existing.map((c) => ({
+      ...(stale !== undefined ? { stale } : {}),
+      candles: bars.map((c) => ({
         time: Math.floor(c.ts / 1000),
         open: c.open,
         high: c.high,
@@ -242,9 +483,11 @@ export class CandleService {
       from: now - 3 * spec.durationMs,
       to: now,
     })
-      .then(({ candles: bars, source }) => {
+      .then(({ candles: bars, source, stale }) => {
         const bar = bars[bars.length - 1];
-        return bar ? { bar, bars, source } : null;
+        return bar
+          ? { bar, bars, source, ...(stale !== undefined ? { stale } : {}) }
+          : null;
       })
       .finally(() => {
         this.liveInflight.delete(key);
@@ -305,15 +548,25 @@ export class CandleService {
     to: number,
     source?: CandleSource,
   ): Promise<Candle[]> {
-    const rows = await this.prisma.candle.findMany({
+    const query = {
       where: {
         pair,
         timeframe,
         ...(source ? { source } : {}),
         ts: { gte: new Date(from), lte: new Date(to) },
       },
-      orderBy: { ts: 'asc' },
-    });
+      orderBy: { ts: 'asc' as const },
+    };
+    const legacy = await this.prisma.candle.findMany(query);
+    let rows = legacy;
+    if (source && process.env.CANDLE_FAILOVER_ENABLED === 'true') {
+      const isolated = await this.prisma.candleProviderBar.findMany(query);
+      // Reuse existing history only when it has exactly the same price source.
+      const merged = new Map(
+        [...legacy, ...isolated].map((row) => [+row.ts, row]),
+      );
+      rows = [...merged.values()].sort((a, b) => +a.ts - +b.ts);
+    }
     return rows.map((r) => ({
       ts: r.ts.getTime(),
       open: r.open,
@@ -338,11 +591,11 @@ export class CandleService {
         continue;
       }
       try {
-        const candles = (
-          await provider.fetchCandles(pair, timeframe, from, to)
-        ).filter(
-          (bar) => bar.ts >= from && bar.ts <= to && hasValidPrices(bar),
-        );
+        const candles = (await provider.fetchCandles(pair, timeframe, from, to))
+          .filter(
+            (bar) => bar.ts >= from && bar.ts <= to && hasValidPrices(bar),
+          )
+          .sort((a, b) => a.ts - b.ts);
         this.budget.recordSuccess(provider.source);
         if (candles.length > 0) {
           return { candles, source: provider.source };
@@ -392,11 +645,20 @@ export class CandleService {
             volume: Number.isFinite(c.volume) ? c.volume : null,
             source,
           };
+          const ts = new Date(c.ts);
+          const create = { pair, timeframe, ts, ...data };
+          if (process.env.CANDLE_FAILOVER_ENABLED === 'true') {
+            return this.prisma.candleProviderBar.upsert({
+              where: {
+                pair_timeframe_source_ts: { pair, timeframe, source, ts },
+              },
+              create,
+              update: data,
+            });
+          }
           return this.prisma.candle.upsert({
-            where: {
-              pair_timeframe_ts: { pair, timeframe, ts: new Date(c.ts) },
-            },
-            create: { pair, timeframe, ts: new Date(c.ts), ...data },
+            where: { pair_timeframe_ts: { pair, timeframe, ts } },
+            create,
             update: data,
           });
         }),
