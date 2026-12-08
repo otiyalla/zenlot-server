@@ -109,6 +109,11 @@ export class QuoteService {
       this.availableForexRequest = (async () => {
         try {
           const available = await this.getFMPList();
+          // An empty provider payload is not a valid forex catalog. Preserve
+          // the previous list and use the normal refresh-failure backoff.
+          if (available.length === 0) {
+            throw new Error('Upstream returned an empty forex list');
+          }
           const data = available.map((data) => ({
             symbol: data.symbol,
             currency: data.toCurrency,
