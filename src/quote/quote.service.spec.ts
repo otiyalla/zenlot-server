@@ -279,6 +279,60 @@ describe('QuoteService', () => {
     nowSpy.mockRestore();
   });
 
+  it('serves the last good forex list when upstream returns empty and retries after backoff', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(0);
+    const getFMPList = jest
+      .spyOn(service, 'getFMPList')
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'EURUSD', fromCurrency: 'EUR', toCurrency: 'USD' },
+        ]),
+      )
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'GBPJPY', fromCurrency: 'GBP', toCurrency: 'JPY' },
+        ]),
+      );
+
+    try {
+      const previous = await service.getAvailableForex();
+      const expiredAt = 48 * 60 * 60 * 1000 + 1;
+      nowSpy.mockReturnValue(expiredAt);
+      await expect(service.getAvailableForex()).resolves.toEqual(previous);
+      expect(getFMPList).toHaveBeenCalledTimes(2);
+
+      nowSpy.mockReturnValue(expiredAt + 59_999);
+      await expect(service.search('EUR')).resolves.toEqual(previous);
+      expect(getFMPList).toHaveBeenCalledTimes(2);
+
+      nowSpy.mockReturnValue(expiredAt + 60_000);
+      const recovered = [{ symbol: 'GBPJPY', currency: 'JPY' }];
+      await expect(service.getAvailableForex()).resolves.toEqual(recovered);
+      await expect(service.getAvailableForex()).resolves.toEqual(recovered);
+      expect(getFMPList).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache an empty cold-start response and can recover on the next fetch', async () => {
+    const getFMPList = jest
+      .spyOn(service, 'getFMPList')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'EURUSD', fromCurrency: 'EUR', toCurrency: 'USD' },
+        ]),
+      );
+
+    await expect(service.getAvailableForex()).resolves.toEqual([]);
+    await expect(service.getAvailableForex()).resolves.toEqual([
+      { symbol: 'EURUSD', currency: 'USD' },
+    ]);
+    expect(getFMPList).toHaveBeenCalledTimes(2);
+  });
+
   it('shares one in-flight forex fetch across concurrent callers', async () => {
     const getFMPList = jest
       .spyOn(service, 'getFMPList')
