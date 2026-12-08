@@ -1,0 +1,31 @@
+# Caddy obtains and renews the TLS certificate for $STAGING_DOMAIN on its own and
+# proxies WebSocket upgrades (Socket.IO) without extra config.
+{$STAGING_DOMAIN} {
+	encode zstd gzip
+	# Bind only the staging origin to the signed Expo preview app.
+	handle /.well-known/assetlinks.json {
+		header Content-Type application/json
+		respond `[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"com.zenlot.app","sha256_cert_fingerprints":["12:60:C9:F1:9C:98:CE:69:2A:07:7E:27:0F:27:F4:CB:34:56:C0:41:9C:55:C5:41:E6:3B:2A:8A:32:35:A1:AC"]}}]` 200
+	}
+	handle /.well-known/apple-app-site-association {
+		header Content-Type application/json
+		respond `{"applinks":{"details":[{"appIDs":["6H363UGR88.com.zenlot.app"],"components":[{"/":"/newpassword"},{"/":"/newpassword/*"},{"/":"/open"}]}]}}` 200
+	}
+	handle /open {
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control no-store
+		header Referrer-Policy no-referrer
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+		respond `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Open Zenlot staging</title></head><body><main><h1>Open Zenlot staging</h1><p>Open this link on a phone with the Zenlot staging preview installed.</p><p><a href="zenlot://open">Open Zenlot</a></p></main></body></html>` 200
+	}
+	@resetLink path /newpassword /newpassword/*
+	handle @resetLink {
+		header Cache-Control no-store
+		header Referrer-Policy no-referrer
+		respond "Open this password reset link on a device with the Zenlot staging preview installed." 200
+	}
+	handle {
+		reverse_proxy api:3000
+	}
+}
