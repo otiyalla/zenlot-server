@@ -137,6 +137,60 @@ describe('Automatic candle failover', () => {
     );
     expect(db.candleFeed.upsert).not.toHaveBeenCalled();
   });
+  it('keeps updating from the third provider when the first two are down', async () => {
+    const { primary, backup, db, rows, candles } = fixture();
+    const fetchThird = jest.fn(
+      (_pair: string, _timeframe: string, from: number, to: number) =>
+        Promise.resolve(
+          candles(from, to).map((bar) => ({
+            ...bar,
+            open: 3,
+            high: 3,
+            low: 3,
+            close: 3,
+          })),
+        ),
+    );
+    const third: CandleProvider = {
+      source: 'twelvedata',
+      isConfigured: () => true,
+      fetchCandles: fetchThird,
+    };
+    const service = new CandleService(db as never, [primary, backup, third]);
+    primary.fetchCandles.mockRejectedValue(new Error('primary offline'));
+    await expect(service.getLiveUpdate('EURUSD', 'M15')).resolves.toMatchObject(
+      {
+        source: 'oanda',
+        stale: false,
+        bar: { close: 2 },
+      },
+    );
+
+    backup.fetchCandles.mockRejectedValue(new Error('backup offline'));
+    jest.spyOn(Date, 'now').mockReturnValue(now + step);
+    await expect(service.getLiveUpdate('EURUSD', 'M15')).resolves.toMatchObject(
+      {
+        source: 'twelvedata',
+        stale: false,
+        bar: { close: 3 },
+      },
+    );
+    expect(fetchThird).toHaveBeenCalledTimes(1);
+    const chart = await service.getCandles({
+      symbol: 'EURUSD',
+      timeframe: 'M15',
+    });
+    expect(chart.source).toBe('twelvedata');
+    expect(chart.candles.length).toBeGreaterThan(100);
+    expect(chart.candles.every((bar) => bar.close === 3)).toBe(true);
+    expect(
+      rows.some((bar) => bar.source === 'massive' && bar.close === 1),
+    ).toBe(true);
+    expect(rows.some((bar) => bar.source === 'oanda' && bar.close === 2)).toBe(
+      true,
+    );
+  });
+
   it('switches when primary responds successfully but returns stale candles', async () => {
     const { primary, service, candles } = fixture();
     primary.fetchCandles.mockResolvedValue(
