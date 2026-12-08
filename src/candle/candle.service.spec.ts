@@ -403,6 +403,83 @@ describe('CandleService', () => {
     expect(update?.source).toBe('massive');
   });
 
+  it('coalesces overlapping live refreshes by normalized pair and exact timeframe', async () => {
+    const service = new CandleService({} as never, []);
+    const current = { time: 7200, open: 1, high: 2, low: 0.5, close: 1.2 };
+    const series = {
+      symbol: 'EURUSD',
+      timeframe: 'H1' as const,
+      precision: 5,
+      candles: [current],
+    };
+    let complete!: (value: typeof series) => void;
+    const pending = new Promise<typeof series>((resolve) => {
+      complete = resolve;
+    });
+    const getCandles = jest
+      .spyOn(service, 'getCandles')
+      .mockReturnValue(pending);
+    (Date.now as jest.Mock)
+      .mockReturnValueOnce(now)
+      .mockReturnValueOnce(now + 4);
+    const first = service.getLiveUpdate('eur/usd', 'H1');
+    const duplicate = service.getLiveUpdate('EURUSD', 'H1');
+    const otherPair = service.getLiveUpdate('USDJPY', 'H1');
+    const otherTimeframe = service.getLiveUpdate('EURUSD', 'M15');
+    complete(series);
+    const [result, repeated] = await Promise.all([
+      first,
+      duplicate,
+      otherPair,
+      otherTimeframe,
+    ]);
+
+    expect(result).toEqual({
+      bar: current,
+      bars: [current],
+      source: undefined,
+    });
+    expect(repeated).toBe(result);
+    expect(getCandles).toHaveBeenCalledTimes(3);
+    expect(getCandles).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: 'EURUSD', timeframe: 'H1' }),
+    );
+    expect(getCandles).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: 'USDJPY', timeframe: 'H1' }),
+    );
+    expect(getCandles).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: 'EURUSD', timeframe: 'M15' }),
+    );
+    await service.getLiveUpdate('EURUSD', 'H1');
+    expect(getCandles).toHaveBeenCalledTimes(4);
+  });
+
+  it('releases a failed live refresh so the pair can retry', async () => {
+    const service = new CandleService({} as never, []);
+    const error = new Error('upstream unavailable');
+    const getCandles = jest
+      .spyOn(service, 'getCandles')
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({
+        symbol: 'EURUSD',
+        timeframe: 'H1',
+        precision: 5,
+        candles: [],
+      });
+
+    const first = service.getLiveUpdate('EURUSD', 'H1');
+    const duplicate = service.getLiveUpdate('EURUSD', 'H1');
+    const failed = await Promise.allSettled([first, duplicate]);
+    expect(failed).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+    expect(getCandles).toHaveBeenCalledTimes(1);
+
+    await expect(service.getLiveUpdate('EURUSD', 'H1')).resolves.toBeNull();
+    expect(getCandles).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores impossible OHLC and falls back instead of poisoning a cold cache', async () => {
     const t = Date.UTC(2026, 11, 1, 12);
     const good = { ts: t, open: 1, high: 2, low: 0.5, close: 1.2 };

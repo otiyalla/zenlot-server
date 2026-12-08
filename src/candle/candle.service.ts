@@ -81,6 +81,10 @@ export class CandleService {
   >();
   private readonly seriesQueue = new Map<string, Promise<unknown>>();
   private readonly seriesInflight = new Map<string, Promise<CandleSeries>>();
+  private readonly liveInflight = new Map<
+    string,
+    Promise<LiveCandleUpdate | null>
+  >();
   private readonly interiorRetry = new Map<string, number>();
 
   constructor(
@@ -223,17 +227,30 @@ export class CandleService {
     symbol: string,
     timeframe: Timeframe,
   ): Promise<LiveCandleUpdate | null> {
+    const pair = normalizePair(symbol);
+    const key = `${pair}:${timeframe}`;
+    const inflight = this.liveInflight.get(key);
+    if (inflight) return inflight;
+
+    // Socket subscriptions milliseconds apart have distinct windows but
+    // need the same in-progress snapshot. Never cache settled live results.
     const spec = timeframeSpec(timeframe);
     const now = Date.now();
-    const series = await this.getCandles({
-      symbol,
+    const request = this.getCandles({
+      symbol: pair,
       timeframe,
       from: now - 3 * spec.durationMs,
       to: now,
-    });
-    const { candles: bars, source } = series;
-    const bar = bars[bars.length - 1];
-    return bar ? { bar, bars, source } : null;
+    })
+      .then(({ candles: bars, source }) => {
+        const bar = bars[bars.length - 1];
+        return bar ? { bar, bars, source } : null;
+      })
+      .finally(() => {
+        this.liveInflight.delete(key);
+      });
+    this.liveInflight.set(key, request);
+    return request;
   }
 
   private precisionFor(pair: string): number {
