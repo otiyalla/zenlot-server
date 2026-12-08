@@ -8,5 +8,5 @@ export class AdminDeleteUserDto {
     example: 'e2e+signup@zenlot.com',
   })
   @IsEmail()
-  confirmEmail: string;
+  confirmEmail!: string;
 }
