@@ -112,7 +112,15 @@ export class QuoteService {
           // An empty provider payload is not a valid forex catalog. Preserve
           // the previous list and use the normal refresh-failure backoff.
           if (available.length === 0) {
-            throw new Error('Upstream returned an empty forex list');
+            if (this.availableForexCache) {
+              throw new Error('Upstream returned an empty forex list');
+            }
+            // Keep the cold-start response so the client can stop loading,
+            // but do not cache it: the next request can try upstream again.
+            this.logger.warn(
+              'Upstream returned an empty forex list on cold start',
+            );
+            return [];
           }
           const data = available.map((data) => ({
             symbol: data.symbol,

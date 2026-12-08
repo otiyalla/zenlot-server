@@ -326,9 +326,7 @@ describe('QuoteService', () => {
         ]),
       );
 
-    await expect(service.getAvailableForex()).rejects.toThrow(
-      'Failed to fetch available forex',
-    );
+    await expect(service.getAvailableForex()).resolves.toEqual([]);
     await expect(service.getAvailableForex()).resolves.toEqual([
       { symbol: 'EURUSD', currency: 'USD' },
     ]);
