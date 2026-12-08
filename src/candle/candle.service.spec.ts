@@ -299,13 +299,13 @@ describe('CandleService', () => {
         .mockResolvedValueOnce([first, missing, last]),
     );
     const bar = (r: Row) => ({ ...r, ts: +r.ts, volume: undefined });
-    const primary = makeProvider('massive', {
-      fetchCandles: jest
-        .fn()
-        .mockResolvedValueOnce([bar(first), bar(last)])
-        .mockResolvedValueOnce([bar(missing)]),
-    });
-    const backup = makeProvider('oanda');
+    const fetchPrimary = jest
+      .fn()
+      .mockResolvedValueOnce([bar(first), bar(last)])
+      .mockResolvedValueOnce([bar(missing)]);
+    const fetchBackup = jest.fn().mockResolvedValue([]);
+    const primary = makeProvider('massive', { fetchCandles: fetchPrimary });
+    const backup = makeProvider('oanda', { fetchCandles: fetchBackup });
     jest.spyOn(Date, 'now').mockReturnValueOnce(t + 12 * HOUR);
 
     const result = await new CandleService(prisma as never, [
@@ -322,13 +322,13 @@ describe('CandleService', () => {
       [t, t + HOUR, t + 2 * HOUR].map((x) => x / 1000),
     );
     expect(result.source).toBe('massive');
-    expect(primary.fetchCandles).toHaveBeenLastCalledWith(
+    expect(fetchPrimary).toHaveBeenLastCalledWith(
       'EURUSD',
       'H1',
       t + HOUR,
       t + 2 * HOUR - 1,
     );
-    expect(backup.fetchCandles).not.toHaveBeenCalled();
+    expect(fetchBackup).not.toHaveBeenCalled();
   });
 
   it('keeps a warm chart on one source when that provider cannot fill the tail', async () => {
@@ -338,7 +338,8 @@ describe('CandleService', () => {
     const primary = makeProvider('massive', {
       fetchCandles: jest.fn().mockRejectedValue(new Error('outage')),
     });
-    const backup = makeProvider('oanda');
+    const fetchBackup = jest.fn().mockResolvedValue([]);
+    const backup = makeProvider('oanda', { fetchCandles: fetchBackup });
     jest.spyOn(Date, 'now').mockReturnValueOnce(t + 12 * HOUR);
 
     const result = await new CandleService(prisma as never, [
@@ -348,12 +349,10 @@ describe('CandleService', () => {
 
     expect(result.source).toBe('massive');
     expect(result.candles).toHaveLength(1);
-    expect(prisma.candle.findMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ source: 'massive' }),
-      }),
-    );
-    expect(backup.fetchCandles).not.toHaveBeenCalled();
+    expect(prisma.candle.findMany.mock.lastCall?.[0]).toMatchObject({
+      where: { source: 'massive' },
+    });
+    expect(fetchBackup).not.toHaveBeenCalled();
   });
 
   it('includes the corrected previous close in the same update as the new bar', async () => {
@@ -381,7 +380,8 @@ describe('CandleService', () => {
       jest.fn().mockResolvedValue([row(t), row(t + 2 * HOUR)]),
     );
     prisma.candle.findFirst.mockResolvedValue({ source: 'massive' });
-    const provider = makeProvider('massive');
+    const fetchCandles = jest.fn().mockResolvedValue([]);
+    const provider = makeProvider('massive', { fetchCandles });
     const service = new CandleService(prisma as never, [provider]);
     const params = {
       symbol: 'EURUSD',
@@ -395,11 +395,11 @@ describe('CandleService', () => {
     const first = await service.getCandles(params);
     wall += 1000;
     const repeat = await service.getCandles(params);
-    expect(provider.fetchCandles).toHaveBeenCalledTimes(1);
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
     expect(first.candles).toHaveLength(2);
     expect(repeat.candles).toEqual(first.candles);
     wall += HOUR;
     await service.getCandles(params);
-    expect(provider.fetchCandles).toHaveBeenCalledTimes(2);
+    expect(fetchCandles).toHaveBeenCalledTimes(2);
   });
 });

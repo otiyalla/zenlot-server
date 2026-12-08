@@ -179,8 +179,10 @@ export class CandleService {
       this.interiorRetry.delete(key);
       this.interiorRetry.set(key, now + INTERIOR_RETRY_MS);
       if (this.interiorRetry.size > MAX_INTERIOR_RETRY_KEYS) {
-        const first = this.interiorRetry.keys().next().value;
-        if (first !== undefined) this.interiorRetry.delete(first);
+        for (const oldest of this.interiorRetry.keys()) {
+          this.interiorRetry.delete(oldest);
+          break;
+        }
       }
       repairs++;
       await this.fillGap(pair, timeframe, gap.from, gap.to + barMs - 1, source);
