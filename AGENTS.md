@@ -195,9 +195,10 @@ Current references: `PUSH_NOTIFICATIONS.md`, `REFRESH_TOKEN_IMPLEMENTATION.md`,
 
 - `yarn lint` auto-fixes. Running it in a clean tree can still dirty it.
 - `.yarn/install-state.gz` changes on every install; it is generated and must not be committed.
-- `jest.config.js` `testRegex` also matches `*.e2e-spec.ts`, so `yarn test` runs everything
-  under `test/`. `session-revocation-concurrency.e2e-spec.ts` only runs when
-  `SESSION_REVOCATION_TEST_DATABASE_URL` is set (it is skipped otherwise, including in CI);
-  keep every other spec runnable without a live database.
+- `jest.config.js` also matches `*.e2e-spec.ts` under `test/`. Two suites opt in to a
+  disposable local database: `session-revocation-concurrency.e2e-spec.ts` uses
+  `SESSION_REVOCATION_TEST_DATABASE_URL`; `password-reset-link.e2e-spec.ts` uses
+  `PASSWORD_RESET_TEST_DATABASE_URL`. Both are skipped in default CI; keep all other
+  specs runnable without a live database.
 - Production host mapping is Nginx → `localhost:3000`, public at `https://api.zenlot.net`.
   The Dockerfile `EXPOSE`s 3000; local dev defaults differ (`PORT=4000` in `.env.example`).
