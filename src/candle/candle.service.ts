@@ -63,6 +63,15 @@ const MAX_INTERIOR_RETRY_KEYS = 2_000;
 
 const PRICE_PRECISION: Record<string, number> = { JPY: 3, XAG: 3, XAU: 2 };
 
+function hasValidPrices({ open, high, low, close }: Candle): boolean {
+  return (
+    [open, high, low, close].every(Number.isFinite) &&
+    low > 0 &&
+    low <= Math.min(open, close) &&
+    high >= Math.max(open, close)
+  );
+}
+
 @Injectable()
 export class CandleService {
   private readonly logger = new Logger(CandleService.name);
@@ -314,7 +323,9 @@ export class CandleService {
       try {
         const candles = (
           await provider.fetchCandles(pair, timeframe, from, to)
-        ).filter(({ ts }) => ts >= from && ts <= to);
+        ).filter(
+          (bar) => bar.ts >= from && bar.ts <= to && hasValidPrices(bar),
+        );
         this.budget.recordSuccess(provider.source);
         if (candles.length > 0) {
           return { candles, source: provider.source };
@@ -361,7 +372,7 @@ export class CandleService {
             high: c.high,
             low: c.low,
             close: c.close,
-            volume: c.volume ?? null,
+            volume: Number.isFinite(c.volume) ? c.volume : null,
             source,
           };
           return this.prisma.candle.upsert({

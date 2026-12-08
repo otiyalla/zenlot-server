@@ -64,7 +64,7 @@ function isClosedMarketTail(dbMax: number, to: number, barMs: number): boolean {
  *  - stale: the newest cached bar is recent enough to still be forming, so it
  *           must be re-fetched even when the window is otherwise covered.
  *
- * Recover missing intraday bars only between timestamps aligned to the
+ * Recover missing bars only between timestamps aligned to the
  * same grid. Skip regular weekend closures. Callers bound retries for
  * holidays, quiet periods and instrument-specific sessions.
  *
@@ -95,29 +95,30 @@ export function detectGaps(
       gaps.push({ from: dbMax, to, reason: 'tail' });
     }
   } else if (dbMax >= now - 2 * barMs) {
-    // Window is covered, but the latest bar is fresh enough that it may still
-    // be forming — refresh it (and anything up to now) so the open bar updates.
-    gaps.push({ from: dbMax, to: now, reason: 'stale' });
+    // The current bar can arrive before the provider settles the last close.
+    // Re-read its contiguous predecessor so a late correction reaches clients.
+    const preceding = existing[existing.length - 2]?.ts;
+    const from = preceding === dbMax - barMs ? preceding : dbMax;
+    gaps.push({ from, to: now, reason: 'stale' });
   }
 
-  // For daily bars, let the provider decide which dates traded. Its session
-  // date may not match the New York weekday at the opening timestamp.
-  {
-    for (let i = 1; i < existing.length; i++) {
-      const left = existing[i - 1].ts;
-      const right = existing[i].ts;
-      if ((right - left) % barMs !== 0) continue;
-      let start: number | undefined;
-      for (let ts = left + barMs; ts < right; ts += barMs) {
-        if (barMs >= 24 * 60 * 60 * 1000 || !isForexWeekend(ts)) start ??= ts;
-        else if (start !== undefined) {
-          gaps.push({ from: start, to: ts - barMs, reason: 'interior' });
-          start = undefined;
-        }
+  for (let i = 1; i < existing.length; i++) {
+    const left = existing[i - 1].ts;
+    const right = existing[i].ts;
+    if ((right - left) % barMs !== 0) continue;
+    let start: number | undefined;
+    for (let ts = left + barMs; ts < right; ts += barMs) {
+      // A daily or multi-hour bar can straddle the reopen. Only skip it
+      // when the entire slot is inside the regular weekend closure.
+      if (!isClosedMarketWindow(ts, ts + barMs - 1, barMs)) {
+        start ??= ts;
+      } else if (start !== undefined) {
+        gaps.push({ from: start, to: ts - barMs, reason: 'interior' });
+        start = undefined;
       }
-      if (start !== undefined) {
-        gaps.push({ from: start, to: right - barMs, reason: 'interior' });
-      }
+    }
+    if (start !== undefined) {
+      gaps.push({ from: start, to: right - barMs, reason: 'interior' });
     }
   }
 

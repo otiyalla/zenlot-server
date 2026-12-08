@@ -355,22 +355,83 @@ describe('CandleService', () => {
     expect(fetchBackup).not.toHaveBeenCalled();
   });
 
-  it('includes the corrected previous close in the same update as the new bar', async () => {
-    const service = new CandleService({} as never, []);
-    const previous = { time: 3600, open: 1, high: 1.1, low: 1, close: 1.1 };
-    const current = { time: 7200, open: 1.1, high: 1.2, low: 1.1, close: 1.2 };
-    jest.spyOn(service, 'getCandles').mockResolvedValue({
-      symbol: 'EURUSD',
-      timeframe: 'H1',
-      precision: 5,
-      source: 'massive',
-      candles: [previous, current],
+  it('fetches the previous close even after the new bar is already cached', async () => {
+    const previous = Date.UTC(2026, 11, 1, 12);
+    const current = previous + HOUR;
+    const wall = current + 5 * 60 * 1000;
+    const cached = [row(previous, 1.05), row(current, 1.1)];
+    const finalPrevious = {
+      ts: previous,
+      open: 1,
+      high: 2,
+      low: 0.5,
+      close: 1.2,
+    };
+    const forming = { ...finalPrevious, ts: current, close: 1.3 };
+    const findMany = jest
+      .fn()
+      .mockImplementation(() => Promise.resolve(cached));
+    const prisma = makePrisma(findMany);
+    prisma.candle.findFirst.mockResolvedValue({ source: 'massive' });
+    prisma.candle.upsert.mockImplementation(({ create }: { create: Row }) => {
+      const index = cached.findIndex((bar) => +bar.ts === +create.ts);
+      if (index >= 0) cached[index] = create;
+      return Promise.resolve();
     });
+    const fetchCandles = jest.fn((_, __, from: number) =>
+      Promise.resolve([finalPrevious, forming].filter((bar) => bar.ts >= from)),
+    );
+    const provider = makeProvider('massive', { fetchCandles });
+    // The live range has no real head gap following the oldest seeded bar.
+    cached.unshift(row(previous - HOUR));
+    jest.spyOn(Date, 'now').mockReturnValue(wall);
 
-    await expect(service.getLiveUpdate('EURUSD', 'H1')).resolves.toEqual({
-      bar: current,
-      bars: [previous, current],
-      source: 'massive',
+    const update = await new CandleService(prisma as never, [
+      provider,
+    ]).getLiveUpdate('EURUSD', 'H1');
+
+    expect(fetchCandles).toHaveBeenLastCalledWith(
+      'EURUSD',
+      'H1',
+      previous,
+      wall,
+    );
+    expect(update?.bars.slice(-2).map(({ close }) => close)).toEqual([
+      1.2, 1.3,
+    ]);
+    expect(update?.bar).toBe(update?.bars.at(-1));
+    expect(update?.source).toBe('massive');
+  });
+
+  it('ignores impossible OHLC and falls back instead of poisoning a cold cache', async () => {
+    const t = Date.UTC(2026, 11, 1, 12);
+    const good = { ts: t, open: 1, high: 2, low: 0.5, close: 1.2 };
+    const bad = { ...good, high: 0.9 };
+    const prisma = makePrisma(
+      jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([row(t, good.close)]),
+    );
+    const primary = makeProvider('massive', {
+      fetchCandles: jest.fn().mockResolvedValue([bad]),
+    });
+    const backup = makeProvider('twelvedata', {
+      fetchCandles: jest.fn().mockResolvedValue([good]),
+    });
+    jest.spyOn(Date, 'now').mockReturnValue(t + 12 * HOUR);
+
+    const result = await new CandleService(prisma as never, [
+      primary,
+      backup,
+    ]).getCandles({ symbol: 'EURUSD', timeframe: 'H1', from: t, to: t + 1 });
+
+    expect(result.source).toBe('twelvedata');
+    expect(result.candles[0].close).toBe(good.close);
+    expect(prisma.candle.upsert).toHaveBeenCalledTimes(1);
+    const [input] = (prisma.candle.upsert.mock.lastCall ?? []) as [unknown?];
+    expect(input).toMatchObject({
+      create: { high: good.high, source: 'twelvedata' },
     });
   });
 
