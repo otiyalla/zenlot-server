@@ -128,10 +128,16 @@ export class AccountRecoveryService {
   }
 
   private requireEligibleTrader(user: User) {
-    if (user.role !== 'trader' || !user.emailVerified)
-      throw new ForbiddenException(
-        'A verified trader account is required to create a recovery code.',
-      );
+    if (user.role !== 'trader') throw new ForbiddenException();
+    if (!user.emailVerified) {
+      throw new ForbiddenException({
+        statusCode: HttpStatus.FORBIDDEN,
+        error: 'Forbidden',
+        code: 'RECOVERY_EMAIL_VERIFICATION_REQUIRED',
+        message:
+          'Verify your current sign-in email before creating a recovery code.',
+      });
+    }
   }
 
   async open(

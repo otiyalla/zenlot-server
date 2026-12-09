@@ -116,6 +116,23 @@ integration('verified recovery with disposable PostgreSQL', () => {
     expect(f.mail.sendEmailChangeCode).not.toHaveBeenCalled();
   });
 
+  it('requires verified email for an authenticated trader and returns a safelisted UX reason', async () => {
+    const f = await setup();
+    await db.user.update({
+      where: { id: f.trader.id },
+      data: { emailVerified: false },
+    });
+    await expect(f.prepare()).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'RECOVERY_EMAIL_VERIFICATION_REQUIRED' },
+    });
+    expect(
+      await db.accountRecoveryCodeCandidate.count({
+        where: { userId: f.trader.id },
+      }),
+    ).toBe(0);
+  });
+
   it('needs the saved code and new inbox; completes atomically once, revokes old access, and masks the old notice', async () => {
     const f = await setup();
     const code = await f.enroll();
