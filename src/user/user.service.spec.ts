@@ -10,43 +10,55 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 
+function createPrismaMock() {
+  const prisma = {
+    user: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      findUniqueOrThrow: jest.fn(),
+      deleteMany: jest.fn(),
+      update: jest.fn(),
+    },
+    notificationPreference: {
+      create: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    passwordResetToken: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    $transaction: jest.fn(),
+  };
+
+  prisma.$transaction.mockImplementation(
+    async (callback: (client: typeof prisma) => Promise<unknown>) =>
+      callback(prisma),
+  );
+  return prisma;
+}
+
 describe('UserService', () => {
   let service: UserService;
-  let prisma: any;
-  let audit: any;
-  let analytics: any;
-  let email: any;
-  let queue: any;
-  let socketSessions: any;
-  let userGateway: any;
+  let prisma: ReturnType<typeof createPrismaMock>;
+  let audit: { log: jest.Mock };
+  let analytics: {
+    trackAccountDeleted: jest.Mock;
+    trackAccountDeletionCancelled: jest.Mock;
+    trackUserUpdated: jest.Mock;
+  };
+  let email: { sendAccountDeletionCancelledNotice: jest.Mock };
+  let queue: { getJob: jest.Mock };
+  let socketSessions: { advanceAuthVersion: jest.Mock };
+  let userGateway: { emitUserUpdate: jest.Mock };
 
   afterEach(() => {
     jest.useRealTimers();
   });
 
   beforeEach(async () => {
-    prisma = {
-      user: {
-        findUnique: jest.fn(),
-        findFirst: jest.fn().mockResolvedValue(null),
-        findMany: jest.fn().mockResolvedValue([]),
-        findUniqueOrThrow: jest.fn(),
-        deleteMany: jest.fn(),
-        update: jest.fn(),
-      },
-      notificationPreference: {
-        create: jest.fn(),
-        findUnique: jest.fn().mockResolvedValue(null),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-      $queryRaw: jest.fn().mockResolvedValue([]),
-      passwordResetToken: {
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-      $transaction: jest
-        .fn()
-        .mockImplementation(async (callback: any) => callback(prisma)),
-    };
+    prisma = createPrismaMock();
     audit = { log: jest.fn() };
     analytics = {
       trackAccountDeleted: jest.fn(),
