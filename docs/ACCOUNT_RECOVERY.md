@@ -3,6 +3,19 @@
 This adds a support-assisted path for a trader with a saved Zenlot recovery
 code who cannot sign in. It does not let an operator directly edit a login.
 
+## Enrollment
+
+A trader must already have a verified email in Zenlot. Signup stores an
+unverified address; this rollout does not add ordinary signup verification.
+A signed-in user whose existing address is not verified cannot enroll unless
+they complete the separate verified sign-in email change (#66). Operators
+must not set the verification flag or weaken this requirement manually.
+
+A candidate recovery code lasts 15 minutes. It does not replace the saved
+code or cancel a case until the user explicitly confirms saving it and
+activates it. A lost activation response can be retried using the same code.
+The previous code remains valid if preparation is abandoned or expires.
+
 ## Support checklist
 
 1. If the user knows their password and can sign in, direct them to **Profile →
@@ -14,9 +27,12 @@ code who cannot sign in. It does not let an operator directly edit a login.
 3. Search for the account in the correct environment. Choose **Recover**, check
    the exact current email and new address, then re-enter your admin password.
    Send only the case reference to the user. It expires after 30 minutes.
+   The same authorized operator can retry the exact request without creating
+   a duplicate or changing its original expiry.
 4. The user opens **Recover your account** at sign-in. They enter the
    reference and their saved code. Zenlot verifies it before mailing a code
-   to the new address. They enter the inbox code and choose a new password.
+   to the new address. If a send is still in progress, retry shortly instead
+   of assuming it was delivered. They enter the inbox code and choose a new password.
    Verify the case outcome through the audit log (`ACCOUNT_RECOVERY_COMPLETED`).
 5. No pre-enrolled code, no recovery. Do not edit the database or use a legacy
    profile endpoint. An ID or screenshot is not proof of Zenlot account ownership.

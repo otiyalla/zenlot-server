@@ -34,6 +34,12 @@ class PasswordDto {
   currentPassword: string;
 }
 
+class ActivateRecoveryCodeDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{32}$/)
+  recoveryCode: string;
+}
+
 class OpenRecoveryDto extends PasswordDto {
   @IsUUID()
   userId: string;
@@ -77,13 +83,29 @@ export class AccountRecoveryController {
     private readonly emailChange: EmailChangeService,
   ) {}
 
-  @Post('enroll')
+  @Post('enroll/prepare')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
   @RouteConfig({ rateLimit })
-  enroll(@Request() req: AuthenticatedRequest, @Body() body: PasswordDto) {
+  prepareEnrollment(
+    @Request() req: AuthenticatedRequest,
+    @Body() body: PasswordDto,
+  ) {
     return this.safely(() =>
-      this.recovery.enroll(req.user, body.currentPassword),
+      this.recovery.prepareEnrollment(req.user, body.currentPassword),
+    );
+  }
+
+  @Post('enroll/activate')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  @RouteConfig({ rateLimit })
+  activateEnrollment(
+    @Request() req: AuthenticatedRequest,
+    @Body() body: ActivateRecoveryCodeDto,
+  ) {
+    return this.safely(() =>
+      this.recovery.activateEnrollment(req.user, body.recoveryCode),
     );
   }
 

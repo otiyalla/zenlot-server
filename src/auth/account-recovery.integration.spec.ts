@@ -67,8 +67,14 @@ integration('verified recovery with disposable PostgreSQL', () => {
       mail as unknown as EmailService,
       sockets as unknown as SocketSessionRegistry,
     );
-    const enroll = async () =>
-      (await service.enroll(trader, password)).recoveryCode;
+    const prepare = () => service.prepareEnrollment(trader, password);
+    const activate = (recoveryCode: string) =>
+      service.activateEnrollment(trader, recoveryCode);
+    const enroll = async () => {
+      const { recoveryCode } = await prepare();
+      await activate(recoveryCode);
+      return recoveryCode;
+    };
     const open = () =>
       service.open(admin, trader.id, trader.email, newEmail, password);
     return {
@@ -80,6 +86,8 @@ integration('verified recovery with disposable PostgreSQL', () => {
       service,
       config,
       enroll,
+      prepare,
+      activate,
       open,
       mail,
       sockets,
@@ -217,7 +225,16 @@ integration('verified recovery with disposable PostgreSQL', () => {
     const f = await setup();
     const original = await f.enroll();
     const { caseId } = await f.open();
-    await expect(f.open()).rejects.toMatchObject({ status: 409 });
+    await expect(f.open()).resolves.toMatchObject({ caseId });
+    await expect(
+      f.service.open(
+        f.admin,
+        f.trader.id,
+        f.trader.email,
+        'different@example.test',
+        f.password,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
     for (let i = 0; i < 5; i += 1) {
       await expect(
         f.service.sendChallenge(caseId, 'x'.repeat(32)),
@@ -251,5 +268,172 @@ integration('verified recovery with disposable PostgreSQL', () => {
       f.service.sendChallenge(second.caseId, code),
     ).rejects.toMatchObject({ status: 400 });
     expect(f.mail.sendEmailChangeCode).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old code/case until activation, and activation can be retried without invalidating a newer case', async () => {
+    const f = await setup();
+    const oldCode = await f.enroll();
+    const { caseId } = await f.open();
+    const { recoveryCode: proposed, expiresAt } = await f.prepare();
+    expect(expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(await db.accountRecoveryCase.count({ where: { id: caseId } })).toBe(
+      1,
+    );
+    await expect(f.service.sendChallenge(caseId, oldCode)).resolves.toEqual({
+      success: true,
+    });
+    await expect(f.activate('x'.repeat(32))).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(f.activate(proposed)).resolves.toEqual({ success: true });
+    expect(await db.accountRecoveryCase.count({ where: { id: caseId } })).toBe(
+      0,
+    );
+    const { caseId: next } = await f.open();
+    await expect(f.activate(proposed)).resolves.toEqual({ success: true });
+    expect(await db.accountRecoveryCase.count({ where: { id: next } })).toBe(1);
+    await expect(f.service.sendChallenge(next, oldCode)).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(f.service.sendChallenge(next, proposed)).resolves.toEqual({
+      success: true,
+    });
+  });
+
+  it('does not promote an expired candidate or one tied to an old credential version', async () => {
+    const f = await setup();
+    await f.enroll();
+    const { caseId } = await f.open();
+    const { recoveryCode } = await f.prepare();
+    await db.accountRecoveryCodeCandidate.update({
+      where: { userId: f.trader.id },
+      data: { expiresAt: new Date(0) },
+    });
+    await expect(f.activate(recoveryCode)).rejects.toMatchObject({
+      status: 400,
+    });
+    const candidate = await f.prepare();
+    const updated = await db.user.update({
+      where: { id: f.trader.id },
+      data: { authVersion: { increment: 1 } },
+    });
+    await expect(
+      f.service.activateEnrollment(updated, candidate.recoveryCode),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await db.accountRecoveryCase.count({ where: { id: caseId } })).toBe(
+      1,
+    );
+  });
+
+  it('does not disclose an existing case to another authorized administrator', async () => {
+    const f = await setup();
+    await f.enroll();
+    const first = await f.open();
+    await expect(
+      f.service.open(
+        f.admin,
+        f.trader.id,
+        f.trader.email,
+        f.newEmail.toUpperCase(),
+        f.password,
+      ),
+    ).resolves.toEqual(first);
+    f.config.set('ACCOUNT_RECOVERY_ADMIN_IDS', `${f.admin.id},${f.other.id}`);
+    await expect(
+      f.service.open(
+        f.other,
+        f.trader.id,
+        f.trader.email,
+        f.newEmail,
+        f.password,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('reports concurrent delivery as pending, preserves proof failures on mail failure, and permits one successful retry', async () => {
+    const f = await setup();
+    const code = await f.enroll();
+    const { caseId } = await f.open();
+    await expect(
+      f.service.sendChallenge(caseId, 'x'.repeat(32)),
+    ).rejects.toMatchObject({ status: 400 });
+    let beginDelivery!: () => void;
+    const started = new Promise<void>((resolve) => {
+      beginDelivery = resolve;
+    });
+    let finishDelivery!: (delivered: boolean) => void;
+    const transport = new Promise<boolean>((resolve) => {
+      finishDelivery = resolve;
+    });
+    f.mail.sendEmailChangeCode.mockImplementationOnce(() => {
+      beginDelivery();
+      return transport;
+    });
+    const first = f.service.sendChallenge(caseId, code);
+    await started;
+    try {
+      const [, pendingOtp] = f.mail.sendEmailChangeCode.mock.calls[0];
+      await expect(f.service.sendChallenge(caseId, code)).rejects.toMatchObject(
+        { status: 409 },
+      );
+      await expect(
+        f.service.finish(caseId, code, pendingOtp, 'Replacement1!', {}),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(f.mail.sendEmailChangeCode).toHaveBeenCalledTimes(1);
+    } finally {
+      finishDelivery(false);
+      await expect(first).rejects.toMatchObject({ status: 503 });
+    }
+    expect(
+      await db.accountRecoveryCase.findUnique({ where: { id: caseId } }),
+    ).toMatchObject({
+      attempts: 1,
+      otpDigest: null,
+      otpDeliveryLeaseUntil: null,
+      otpDeliveredAt: null,
+    });
+    await expect(f.service.sendChallenge(caseId, code)).resolves.toEqual({
+      success: true,
+    });
+    await expect(f.service.sendChallenge(caseId, code)).resolves.toEqual({
+      success: true,
+    });
+    expect(f.mail.sendEmailChangeCode).toHaveBeenCalledTimes(2);
+  });
+
+  it('reclaims expired delivery state without allowing stale provider results to alter the replacement', async () => {
+    const f = await setup();
+    const code = await f.enroll();
+    const { caseId } = await f.open();
+    let beginDelivery!: () => void;
+    const started = new Promise<void>((resolve) => {
+      beginDelivery = resolve;
+    });
+    let finishDelivery!: (delivered: boolean) => void;
+    const transport = new Promise<boolean>((resolve) => {
+      finishDelivery = resolve;
+    });
+    f.mail.sendEmailChangeCode.mockImplementationOnce(() => {
+      beginDelivery();
+      return transport;
+    });
+    const first = f.service.sendChallenge(caseId, code);
+    await started;
+    try {
+      await db.accountRecoveryCase.update({
+        where: { id: caseId },
+        data: { otpDeliveryLeaseUntil: new Date(0) },
+      });
+      await expect(f.service.sendChallenge(caseId, code)).resolves.toEqual({
+        success: true,
+      });
+    } finally {
+      finishDelivery(true);
+      await expect(first).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(f.service.sendChallenge(caseId, code)).resolves.toEqual({
+      success: true,
+    });
+    expect(f.mail.sendEmailChangeCode).toHaveBeenCalledTimes(2);
   });
 });

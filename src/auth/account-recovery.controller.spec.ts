@@ -30,7 +30,8 @@ describe('Account recovery HTTP contract', () => {
   };
   const service = {
     open: jest.fn(),
-    enroll: jest.fn(),
+    prepareEnrollment: jest.fn(),
+    activateEnrollment: jest.fn(),
     sendChallenge: jest.fn(),
     finish: jest.fn(),
   };
@@ -67,7 +68,11 @@ describe('Account recovery HTTP contract', () => {
     verifyToken.mockResolvedValue(actor);
     getRequestMetadata.mockReturnValue({ ip: '192.0.2.10' });
     service.open.mockResolvedValue({ caseId: proof.caseId });
-    service.enroll.mockResolvedValue({ recoveryCode: proof.recoveryCode });
+    service.prepareEnrollment.mockResolvedValue({
+      recoveryCode: proof.recoveryCode,
+      expiresAt: new Date(0),
+    });
+    service.activateEnrollment.mockResolvedValue({ success: true });
     service.sendChallenge.mockResolvedValue({ success: true });
     service.finish.mockResolvedValue({ success: true });
   });
@@ -82,10 +87,16 @@ describe('Account recovery HTTP contract', () => {
   it('requires auth for both opening cases and enrolling a code', async () => {
     expect((await post('open', open)).statusCode).toBe(401);
     expect(
-      (await post('enroll', { currentPassword: 'fresh-password' })).statusCode,
+      (await post('enroll/prepare', { currentPassword: 'fresh-password' }))
+        .statusCode,
     ).toBe(401);
     expect(service.open).not.toHaveBeenCalled();
-    expect(service.enroll).not.toHaveBeenCalled();
+    expect(service.prepareEnrollment).not.toHaveBeenCalled();
+    expect(
+      (await post('enroll/activate', { recoveryCode: proof.recoveryCode }))
+        .statusCode,
+    ).toBe(401);
+    expect(service.activateEnrollment).not.toHaveBeenCalled();
   });
   it('uses the authenticated actor, and recovery codes are never cacheable', async () => {
     expect((await post('open', open, true)).statusCode).toBe(200);
@@ -97,13 +108,32 @@ describe('Account recovery HTTP contract', () => {
       open.currentPassword,
     );
     const code = await post(
-      'enroll',
+      'enroll/prepare',
       { currentPassword: 'fixture-password' },
       true,
     );
     expect(code.statusCode).toBe(200);
     expect(code.headers['cache-control']).toBe('no-store');
   });
+  it('activates with the authenticated account and removes the destructive legacy route', async () => {
+    const activated = await post(
+      'enroll/activate',
+      { recoveryCode: proof.recoveryCode },
+      true,
+    );
+    expect(activated.statusCode).toBe(200);
+    expect(activated.headers['cache-control']).toBe('no-store');
+    expect(activated.json()).toEqual({ success: true });
+    expect(service.activateEnrollment).toHaveBeenCalledWith(
+      actor,
+      proof.recoveryCode,
+    );
+    expect(
+      (await post('enroll', { currentPassword: 'fixture-password' }, true))
+        .statusCode,
+    ).toBe(404);
+  });
+
   it('permits anonymous claimant proof and rejects extra address or metadata overrides', async () => {
     expect((await post('challenge', proof)).statusCode).toBe(200);
     expect(

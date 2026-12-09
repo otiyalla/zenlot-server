@@ -9,6 +9,7 @@ describe('RefreshTokenCleanupProcessor', () => {
   const setup = () => {
     const prisma = {
       accountEmailChange: { deleteMany: jest.fn() },
+      accountRecoveryCodeCandidate: { deleteMany: jest.fn() },
       accountRecoveryCase: { deleteMany: jest.fn() },
       accountEmailChangeRate: { deleteMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 4 }) },
@@ -71,6 +72,9 @@ describe('RefreshTokenCleanupProcessor', () => {
     expect(prisma.accountEmailChange.deleteMany).toHaveBeenCalledWith({
       where,
     });
+    expect(prisma.accountRecoveryCodeCandidate.deleteMany).toHaveBeenCalledWith(
+      { where },
+    );
     expect(prisma.accountRecoveryCase.deleteMany).toHaveBeenCalledWith({
       where,
     });

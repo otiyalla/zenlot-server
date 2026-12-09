@@ -33,6 +33,8 @@ import { normalizeEmail } from '../user/user.service';
 import { SocketSessionRegistry } from './socket-session-registry.service';
 
 const CASE_MINUTES = 30;
+const CANDIDATE_MILLISECONDS = 15 * 60_000;
+const CHALLENGE_DELIVERY_LEASE_MS = 90_000;
 const MAX_ATTEMPTS = 5;
 const success = { success: true } as const;
 type Session = { id: string; authVersion: number };
@@ -60,29 +62,76 @@ export class AccountRecoveryService {
 
   // Generate in-app only. Never email it, return it from a read API, or store
   // it in plaintext. The JWT signing key is not used as the recovery digest key.
-  async enroll(session: Session, password: string) {
+  async prepareEnrollment(session: Session, password: string) {
     this.feature();
     await this.reservePasswordAttempt(session);
     const passwordHash = await this.verifyPassword(session.id, password);
     const recoveryCode = randomBytes(24).toString('base64url');
     const digest = this.digest('saved', session.id, recoveryCode);
-    await this.prisma.$transaction(async (tx) => {
+    const expiresAt = await this.prisma.$transaction(async (tx) => {
       const user = await this.lockUser(tx, session.id);
       this.requireSession(user, session);
       await this.requireUnchangedPassword(tx, session.id, passwordHash);
-      if (user.role !== 'trader' || !user.emailVerified)
-        throw new ForbiddenException(
-          'A verified trader account is required to create a recovery code.',
+      this.requireEligibleTrader(user);
+      const expiresAt = new Date(Date.now() + CANDIDATE_MILLISECONDS);
+      const candidate = { digest, authVersion: user.authVersion, expiresAt };
+      await tx.accountRecoveryCodeCandidate.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, ...candidate },
+        update: candidate,
+      });
+      return expiresAt;
+    });
+    return { recoveryCode, expiresAt };
+  }
+
+  async activateEnrollment(session: Session, recoveryCode: string) {
+    this.feature();
+    const digest = this.digest('saved', session.id, recoveryCode);
+    return this.prisma.$transaction(async (tx) => {
+      const user = await this.lockUser(tx, session.id);
+      this.requireSession(user, session);
+      this.requireEligibleTrader(user);
+      const active = await tx.accountRecoveryCode.findUnique({
+        where: { userId: user.id },
+      });
+      if (this.matches(active?.digest, digest)) {
+        // A lost activation response can be retried without consuming a case
+        // that might have opened after the first activation succeeded.
+        return success;
+      }
+      const candidate = await tx.accountRecoveryCodeCandidate.findUnique({
+        where: { userId: user.id },
+      });
+      if (
+        !candidate ||
+        candidate.expiresAt <= new Date() ||
+        candidate.authVersion !== session.authVersion ||
+        !this.matches(candidate.digest, digest)
+      ) {
+        throw new BadRequestException(
+          'That recovery code is no longer pending. Prepare a new code and save it first.',
         );
-      // Replacing the saved code cancels any pending request.
+      }
+      // Replace the previously saved code only after explicit confirmation.
       await tx.accountRecoveryCase.deleteMany({ where: { userId: user.id } });
       await tx.accountRecoveryCode.upsert({
         where: { userId: user.id },
         create: { userId: user.id, digest },
         update: { digest },
       });
+      await tx.accountRecoveryCodeCandidate.delete({
+        where: { userId: user.id },
+      });
+      return success;
     });
-    return { recoveryCode };
+  }
+
+  private requireEligibleTrader(user: User) {
+    if (user.role !== 'trader' || !user.emailVerified)
+      throw new ForbiddenException(
+        'A verified trader account is required to create a recovery code.',
+      );
   }
 
   async open(
@@ -133,10 +182,19 @@ export class AccountRecoveryService {
       const existing = await tx.accountRecoveryCase.findUnique({
         where: { userId: user.id },
       });
-      if (existing && existing.expiresAt > now)
+      if (
+        existing &&
+        existing.expiresAt > now &&
+        existing.oldEmail === user.email &&
+        existing.authVersion === user.authVersion
+      ) {
+        if (existing.actorId === actor.id && existing.newEmail === newEmail) {
+          return { caseId: existing.id, expiresAt: existing.expiresAt };
+        }
         throw new ConflictException(
           'A recovery case is already active for this user.',
         );
+      }
       await this.checkAvailable(tx, user.id, newEmail);
       await tx.accountRecoveryCase.deleteMany({ where: { userId: user.id } });
       const expiresAt = new Date(now.getTime() + CASE_MINUTES * 60_000);
@@ -172,7 +230,21 @@ export class AccountRecoveryService {
       const result = await this.checkProof(tx, snapshot, recoveryCode);
       if (!result) return null;
       const { pending, user } = result;
-      if (pending.otpDigest) return { alreadySent: true as const };
+      if (pending.otpDigest && pending.otpDeliveredAt) {
+        return { alreadySent: true as const };
+      }
+      const now = new Date();
+      if (
+        pending.otpDeliveryLeaseUntil &&
+        pending.otpDeliveryLeaseUntil > now
+      ) {
+        throw new ConflictException(
+          'The verification email is being sent. Try again shortly.',
+        );
+      }
+      const otpDeliveryLeaseUntil = new Date(
+        now.getTime() + CHALLENGE_DELIVERY_LEASE_MS,
+      );
       const otpDigest = this.digest(
         'inbox',
         pending.id,
@@ -185,11 +257,12 @@ export class AccountRecoveryService {
       );
       await tx.accountRecoveryCase.update({
         where: { id: pending.id },
-        data: { otpDigest },
+        data: { otpDigest, otpDeliveryLeaseUntil, otpDeliveredAt: null },
       });
       return {
         alreadySent: false as const,
         otpDigest,
+        otpDeliveryLeaseUntil,
         language: user.language,
         newEmail: pending.newEmail,
         minutes,
@@ -197,20 +270,40 @@ export class AccountRecoveryService {
     });
     if (!issued) this.invalid();
     if (issued.alreadySent) return success;
-    const delivered = await this.email.sendEmailChangeCode(
-      issued.newEmail,
-      code,
-      issued.language,
-      issued.minutes,
-    );
+    let delivered = false;
+    try {
+      delivered = await this.email.sendEmailChangeCode(
+        issued.newEmail,
+        code,
+        issued.language,
+        issued.minutes,
+      );
+    } catch {
+      // Treat a transport exception as failure; never expose the raw object.
+    }
+    const claim = {
+      id: caseId,
+      otpDigest: issued.otpDigest,
+      otpDeliveryLeaseUntil: issued.otpDeliveryLeaseUntil,
+    };
     if (!delivered) {
-      // Release only this unsent challenge, not the case or failure count.
+      // Only release this attempt, not its successor or the proof attempt budget.
       await this.prisma.accountRecoveryCase.updateMany({
-        where: { id: caseId, otpDigest: issued.otpDigest },
-        data: { otpDigest: null },
+        where: claim,
+        data: { otpDigest: null, otpDeliveryLeaseUntil: null },
       });
       throw new ServiceUnavailableException(
         'The verification email could not be sent. Try again.',
+      );
+    }
+    const deliveredAt = new Date();
+    const accepted = await this.prisma.accountRecoveryCase.updateMany({
+      where: { ...claim, expiresAt: { gt: deliveredAt } },
+      data: { otpDeliveredAt: deliveredAt, otpDeliveryLeaseUntil: null },
+    });
+    if (accepted.count !== 1) {
+      throw new ConflictException(
+        'This verification email was superseded. Try again or use the latest code.',
       );
     }
     return success;
@@ -264,6 +357,9 @@ export class AccountRecoveryService {
         await tx.pushToken.deleteMany({ where: { userId: user.id } });
         await tx.accountEmailChange.deleteMany({ where: { userId: user.id } });
         await tx.accountRecoveryCode.delete({ where: { userId: user.id } });
+        await tx.accountRecoveryCodeCandidate.deleteMany({
+          where: { userId: user.id },
+        });
         await tx.accountRecoveryCase.delete({ where: { id: pending.id } });
         await tx.auditLog.create({
           data: {
@@ -377,6 +473,11 @@ export class AccountRecoveryService {
         data: { attempts: { increment: 1 } },
       });
       return null;
+    }
+    if (inboxCode !== undefined && !pending.otpDeliveredAt) {
+      throw new ConflictException(
+        'The verification email is being sent. Try again shortly.',
+      );
     }
     return { pending, user };
   }
