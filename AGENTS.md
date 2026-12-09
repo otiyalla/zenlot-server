@@ -168,7 +168,9 @@ past sessions; do not re-litigate them.
 - Prettier (`.prettierrc`) is enforced through ESLint.
 - Env: `.env.example` is the contract. Add every new variable there with a comment. Env
   files are selected by `NODE_ENV` in `app.module.ts` (`.env.local`, `.env.dev`,
-  `.env.prod`, then `.env`). Never commit real values.
+  `.env.prod`, then `.env`). On staging, Docker Compose injects `.env.staging` into the
+  container and sets `NODE_ENV=production`; Nest does not select `.env.staging` itself.
+  Use `deploy/staging/.env.staging.example` as the staging template. Never commit real values.
 - User-facing strings (emails, push copy, coaching) are localized — see
   `src/utils/locale.util.ts`, `notification.copy.ts`, `risk/engine/i18n.ts`. Supported
   languages must stay in sync with the client (`en`, `fr`, `es`).

@@ -19,6 +19,7 @@ interface OandaCandle {
   volume?: number;
   complete?: boolean;
   mid?: { o: string; h: string; l: string; c: string };
+  bid?: OandaCandle['mid'];
 }
 
 interface OandaResponse {
@@ -28,16 +29,19 @@ interface OandaResponse {
 
 /**
  * Backup candle source. Free practice account + token; deep history, generous
- * rate limit, real OANDA forex data. Uses mid prices.
+ * rate limit, real OANDA forex data. Defaults to mid; bid is a separate source.
  */
 @Injectable()
 export class OandaCandleProvider implements CandleProvider {
-  readonly source: CandleSource = 'oanda';
+  readonly source: CandleSource;
+  private readonly useBid: boolean;
   private readonly logger = new Logger(OandaCandleProvider.name);
   private readonly client: AxiosInstance;
   private readonly apiKey?: string;
 
   constructor(private readonly configService: ConfigService) {
+    this.useBid = this.configService.get<string>('OANDA_CANDLE_PRICE') === 'B';
+    this.source = this.useBid ? 'oanda-bid' : 'oanda';
     this.apiKey = sanitizeApiKey(
       this.configService.get<string>('OANDA_API_KEY'),
     );
@@ -74,7 +78,7 @@ export class OandaCandleProvider implements CandleProvider {
       url: `/v3/instruments/${instrument}/candles`,
       headers: { Authorization: `Bearer ${this.apiKey}` },
       params: {
-        price: 'M',
+        price: this.useBid ? 'B' : 'M',
         granularity,
         dailyAlignment: 0,
         alignmentTimezone: 'UTC',
@@ -85,21 +89,22 @@ export class OandaCandleProvider implements CandleProvider {
 
     const candles = data.candles ?? [];
     return candles
-      .map((bar) => parseBar(bar))
+      .map((bar) => parseBar(bar, this.useBid))
       .filter((bar): bar is Candle => bar !== null)
       .sort((a, b) => a.ts - b.ts);
   }
 }
 
-function parseBar(bar: OandaCandle): Candle | null {
-  if (!bar.mid) {
+function parseBar(bar: OandaCandle, useBid: boolean): Candle | null {
+  const prices = useBid ? bar.bid : bar.mid;
+  if (!prices) {
     return null;
   }
   const ts = Date.parse(bar.time);
-  const open = Number(bar.mid.o);
-  const high = Number(bar.mid.h);
-  const low = Number(bar.mid.l);
-  const close = Number(bar.mid.c);
+  const open = Number(prices.o);
+  const high = Number(prices.h);
+  const low = Number(prices.l);
+  const close = Number(prices.c);
   if (![ts, open, high, low, close].every(Number.isFinite)) {
     return null;
   }

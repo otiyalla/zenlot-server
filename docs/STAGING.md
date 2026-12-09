@@ -130,6 +130,11 @@ Then run **deploy-staging** from the Actions tab (or push to `dev`). The first d
 (throttled CPU: image pull + Prisma migrations against the hosted database, `RUN_DB_MIGRATIONS=true`); the workflow waits up
 to 8 minutes for `GET /health` to return 200.
 
+The staging API container probes `GET /` on loopback every 15 seconds to check HTTP liveness
+without using a Prisma operation. Docker's healthy status does not confirm database access.
+The deploy workflow still verifies database readiness with `GET /health`, which runs a
+Postgres query. Use `/health` for database troubleshooting, not for frequent liveness polls.
+
 ### 6. GitHub (`zenlot` app repo)
 
 Repository **variables** (Settings -> Secrets and variables -> Actions -> Variables):

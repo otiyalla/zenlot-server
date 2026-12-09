@@ -176,13 +176,13 @@ export class CandleGateway implements OnModuleInit, OnModuleDestroy {
 
     // Push the current bar immediately so the client doesn't wait a full cycle.
     try {
-      const bar = await this.liveService.getLiveBar(pair, timeframe);
+      const update = await this.liveService.getLiveUpdate(pair, timeframe);
       if (
-        bar &&
+        update &&
         !isSocketSessionRevoked(client) &&
         client.candleRooms.get(key) === room
       ) {
-        client.emit('candle:update', { symbol: pair, timeframe, bar });
+        client.emit('candle:update', { symbol: pair, timeframe, ...update });
       }
     } catch (error) {
       this.logger.warn(
@@ -214,11 +214,11 @@ export class CandleGateway implements OnModuleInit, OnModuleDestroy {
 
   private async broadcast(pair: string, timeframe: Timeframe): Promise<void> {
     try {
-      const bar = await this.liveService.getLiveBar(pair, timeframe);
-      if (bar) {
+      const update = await this.liveService.getLiveUpdate(pair, timeframe);
+      if (update) {
         this.server
           .to(candleRoomKey(pair, timeframe))
-          .emit('candle:update', { symbol: pair, timeframe, bar });
+          .emit('candle:update', { symbol: pair, timeframe, ...update });
       }
     } catch (error) {
       this.logger.warn(
