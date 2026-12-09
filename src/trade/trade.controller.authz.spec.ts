@@ -108,6 +108,37 @@ describe('TradeController authorization', () => {
     );
   });
 
+  it('queries both date ranges without logging user ids or filters', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const range = {
+      userId: 'query-not-owner',
+      start: '2026-01-01',
+      end: '2026-01-31',
+    };
+    try {
+      await controller.findByDateRange({ ...range }, req);
+      await controller.findSymbolByDateRange(
+        { ...range, symbol: 'EURUSD' },
+        req,
+      );
+
+      expect(log).not.toHaveBeenCalled();
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(tradeService.findByDateRange).toHaveBeenCalledWith({
+        ...range,
+        userId: 'owner-1',
+      });
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(tradeService.findByDateRangeBySymbol).toHaveBeenCalledWith({
+        ...range,
+        symbol: 'EURUSD',
+        userId: 'owner-1',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('delegates delete to the risk module with the request user id', async () => {
     await controller.remove('trade-123', req);
     // eslint-disable-next-line @typescript-eslint/unbound-method

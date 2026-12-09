@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
+import { providerError, providerResponseError } from '../provider-error';
 import { Currencies, FxQuote } from '../interface/quote.interface';
 import { sanitizeApiKey } from '../../candle/util/api-key.util';
 
@@ -87,7 +88,7 @@ export class FmpClient implements FxQuote {
     const quote = payload as FmpQuoteResponse;
     const price = this.toNumber(quote.price);
     if (price === undefined) {
-      throw new Error(`Price not found in FMP response for ${symbol}`);
+      throw providerResponseError('Price not found in FMP response', undefined);
     }
 
     return price;
@@ -122,12 +123,11 @@ export class FmpClient implements FxQuote {
       return { price };
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        this.logger.error(
-          `FMP returned 401 for ${symbol}. Verify FMP_API_KEY.`,
-        );
+        this.logger.error(`FMP returned 401. Verify FMP_API_KEY.`);
       }
-      this.logger.error(`Failed to fetch fx rate for ${symbol}`, error);
-      throw error;
+      const failure = providerError('FMP FX rate request failed', error);
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 }

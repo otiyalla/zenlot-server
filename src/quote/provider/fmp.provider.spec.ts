@@ -75,7 +75,7 @@ describe('FmpClient', () => {
 
       await expect(
         client.fxRate({ base: 'GBP', quote: 'USD' }),
-      ).rejects.toThrow('Price not found in FMP response for GBPUSD');
+      ).rejects.toThrow('Price not found in FMP response');
     });
 
     it('parses stringified symbol payloads', async () => {

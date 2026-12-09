@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Currencies, FxQuote } from '../interface/quote.interface';
 import axios, { AxiosInstance } from 'axios';
+import { providerError } from '../provider-error';
 
 type ParsedCurrencies = {
   base: string;
@@ -141,11 +142,12 @@ export class FinageClient implements FxQuote {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.status === 401) {
         this.logger.error(
-          `Finage returned 401 for ${pair}. Verify FINAGE_API_KEY and endpoint permissions.`,
+          `Finage returned 401. Verify FINAGE_API_KEY and endpoint permissions.`,
         );
       }
-      this.logger.error(`Failed to fetch fx rate for ${pair}`, error);
-      throw error;
+      const failure = providerError('Finage FX rate request failed', error);
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 }
