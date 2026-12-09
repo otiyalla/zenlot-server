@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateJournalDto } from './dto/create-journal.dto';
 import { UpdateJournalDto } from './dto/update-journal.dto';
@@ -244,72 +248,87 @@ export class JournalService {
     );
   }
 
-  update(id: string, journalUpdate: UpdateJournalDto) {
-    const data: Prisma.journalUpdateInput = {};
-
-    if (journalUpdate.symbol !== undefined) data.symbol = journalUpdate.symbol;
-    if (journalUpdate.title !== undefined) data.title = journalUpdate.title;
-    if (journalUpdate.tags !== undefined) data.tags = journalUpdate.tags;
-    if (journalUpdate.plainText !== undefined)
-      data.plainText = journalUpdate.plainText;
-    if (journalUpdate.editorState !== undefined)
-      data.editorState = journalUpdate.editorState;
-    if (journalUpdate.isPinned !== undefined)
-      data.isPinned = journalUpdate.isPinned;
-    if (journalUpdate.isArchived !== undefined)
-      data.isArchived = journalUpdate.isArchived;
-
-    if (journalUpdate.tradeId)
-      return this.prisma.trade.update({
-        where: { id: journalUpdate.tradeId },
-        data,
+  async updateByUser(id: string, userId: string, dto: UpdateJournalDto) {
+    try {
+      // Resolve the URL identity first. tradeId identifies a relationship,
+      // not the record to mutate or a replacement relationship to write.
+      const journal = await this.prisma.journal.findFirst({
+        where: { id, userId },
+        select: { tradeId: true },
       });
-    else
-      return this.prisma.journal.update({
-        where: { id },
-        data,
-        include: SAFE_JOURNAL_AUTHOR_INCLUDE,
-      });
-  }
+      if (journal) {
+        if (dto.tradeId !== undefined && dto.tradeId !== journal.tradeId) {
+          throw new BadRequestException('Trade does not match the journal');
+        }
+        const data: Prisma.journalUpdateInput = {};
+        if (dto.symbol !== undefined) data.symbol = dto.symbol;
+        if (dto.title !== undefined) data.title = dto.title;
+        if (dto.tags !== undefined) data.tags = dto.tags;
+        if (dto.plainText !== undefined) data.plainText = dto.plainText;
+        if (dto.editorState !== undefined) data.editorState = dto.editorState;
+        if (dto.isPinned !== undefined) data.isPinned = dto.isPinned;
+        if (dto.isArchived !== undefined) data.isArchived = dto.isArchived;
 
-  async updateByUser(
-    id: string,
-    userId: string,
-    journalUpdate: UpdateJournalDto,
-  ) {
-    const data: Prisma.journalUpdateInput = {};
+        return await this.prisma.journal.update({
+          where: { id, userId, tradeId: journal.tradeId },
+          data,
+          include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+        });
+      }
 
-    if (journalUpdate.symbol !== undefined) data.symbol = journalUpdate.symbol;
-    if (journalUpdate.title !== undefined) data.title = journalUpdate.title;
-    if (journalUpdate.tags !== undefined) data.tags = journalUpdate.tags;
-    if (journalUpdate.plainText !== undefined)
-      data.plainText = journalUpdate.plainText;
-    if (journalUpdate.editorState !== undefined)
-      data.editorState = journalUpdate.editorState;
-    if (journalUpdate.isPinned !== undefined)
-      data.isPinned = journalUpdate.isPinned;
-    if (journalUpdate.isArchived !== undefined)
-      data.isArchived = journalUpdate.isArchived;
-
-    if (journalUpdate.tradeId) {
-      const trade = await this.prisma.trade.findFirst({
-        where: { id: journalUpdate.tradeId, userId },
-      });
-      if (!trade) {
+      // Legacy notes emitted by the list/search API have id === tradeId and
+      // only exist for owned trades that already have note content.
+      if (dto.tradeId !== id) {
         throw new NotFoundException('Journal not found');
       }
-      return this.prisma.trade.update({
-        where: { id: journalUpdate.tradeId },
-        data,
+      const where = { id, userId, plainText: { not: null } };
+      const trade = await this.prisma.trade.findFirst({
+        where,
+        select: { symbol: true, tags: true },
       });
-    }
+      if (!trade) throw new NotFoundException('Journal not found');
+      if (
+        Boolean(dto.title?.trim()) ||
+        dto.isPinned !== undefined ||
+        dto.isArchived !== undefined ||
+        (dto.symbol !== undefined && dto.symbol !== trade.symbol) ||
+        (dto.tags !== undefined &&
+          (!Array.isArray(dto.tags) ||
+            dto.tags.length !== trade.tags.length ||
+            dto.tags.some((tag, index) => tag !== trade.tags[index])))
+      ) {
+        throw new BadRequestException(
+          'Only note content can be edited on legacy trade notes',
+        );
+      }
 
-    await this.findOneByUser(id, userId);
-    return this.prisma.journal.update({
-      where: { id },
-      data,
-      include: SAFE_JOURNAL_AUTHOR_INCLUDE,
-    });
+      const data: Prisma.tradeUpdateInput = {};
+      if (dto.plainText !== undefined) data.plainText = dto.plainText;
+      if (dto.editorState !== undefined) data.editorState = dto.editorState;
+      const note = await this.prisma.trade.update({
+        where,
+        data,
+        select: {
+          id: true,
+          userId: true,
+          symbol: true,
+          tags: true,
+          plainText: true,
+          editorState: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+      return { ...note, tradeId: note.id };
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        throw new NotFoundException('Journal not found');
+      }
+      throw error;
+    }
   }
 
   remove(id: string) {
