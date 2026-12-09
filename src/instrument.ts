@@ -47,4 +47,14 @@ Sentry.init({
   profilesSampleRate,
   sendDefaultPii,
   enableLogs: true,
+  // Recovery requests can include passwords and both possession proofs.
+  // Drop these events and traces entirely, including in PII-enabled staging.
+  beforeSend(event) {
+    const url = String(event.request?.url ?? '');
+    return /(?:^|\/)auth\/account-recovery(?:\/|$)/.test(url) ? null : event;
+  },
+  beforeSendTransaction(event) {
+    const route = String(event.request?.url ?? event.transaction ?? '');
+    return /(?:^|\/)auth\/account-recovery(?:\/|$)/.test(route) ? null : event;
+  },
 });

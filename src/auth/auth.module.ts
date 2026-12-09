@@ -1,3 +1,5 @@
+import { AccountRecoveryController } from './account-recovery.controller';
+import { AccountRecoveryService } from './account-recovery.service';
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AuthService } from './auth.service';
@@ -45,13 +47,18 @@ import {
   providers: [
     AuthService,
     EmailChangeService,
+    AccountRecoveryService,
     RefreshTokenCleanupProcessor,
     {
       provide: APP_GUARD,
       useClass: AuthGuard,
     },
   ],
-  controllers: [AuthController, EmailChangeController],
+  controllers: [
+    AuthController,
+    EmailChangeController,
+    AccountRecoveryController,
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}

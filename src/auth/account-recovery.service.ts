@@ -1,0 +1,526 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { isUUID } from 'class-validator';
+import * as bcrypt from 'bcryptjs';
+import {
+  createHmac,
+  randomBytes,
+  randomInt,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import {
+  Prisma,
+  AccountRecoveryCase,
+} from '../../prisma/generated/prisma/client';
+import { EmailService } from '../email/email.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { normalizeEmail } from '../user/user.service';
+import { SocketSessionRegistry } from './socket-session-registry.service';
+
+const CASE_MINUTES = 30;
+const MAX_ATTEMPTS = 5;
+const success = { success: true } as const;
+type Session = { id: string; authVersion: number };
+type User = {
+  id: string;
+  email: string;
+  language: string;
+  role: string;
+  deletedAt: Date | null;
+  authVersion: number;
+  emailVerified: boolean;
+};
+type Metadata = { ip?: string; location?: string };
+
+@Injectable()
+export class AccountRecoveryService {
+  private readonly logger = new Logger(AccountRecoveryService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
+    private readonly email: EmailService,
+    private readonly sockets: SocketSessionRegistry,
+  ) {}
+
+  // Generate in-app only. Never email it, return it from a read API, or store
+  // it in plaintext. The JWT signing key is not used as the recovery digest key.
+  async enroll(session: Session, password: string) {
+    this.feature();
+    await this.reservePasswordAttempt(session);
+    const passwordHash = await this.verifyPassword(session.id, password);
+    const recoveryCode = randomBytes(24).toString('base64url');
+    const digest = this.digest('saved', session.id, recoveryCode);
+    await this.prisma.$transaction(async (tx) => {
+      const user = await this.lockUser(tx, session.id);
+      this.requireSession(user, session);
+      await this.requireUnchangedPassword(tx, session.id, passwordHash);
+      if (user.role !== 'trader' || !user.emailVerified)
+        throw new ForbiddenException(
+          'A verified trader account is required to create a recovery code.',
+        );
+      // Replacing the saved code cancels any pending request.
+      await tx.accountRecoveryCase.deleteMany({ where: { userId: user.id } });
+      await tx.accountRecoveryCode.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, digest },
+        update: { digest },
+      });
+    });
+    return { recoveryCode };
+  }
+
+  async open(
+    actor: Session,
+    targetId: string,
+    confirmEmail: string,
+    address: string,
+    password: string,
+  ) {
+    this.feature();
+    this.requireRecoveryAdmin(actor.id);
+    if (actor.id === targetId) throw new ForbiddenException();
+    await this.reservePasswordAttempt(actor);
+    const passwordHash = await this.verifyPassword(actor.id, password);
+    const newEmail = normalizeEmail(address);
+    const caseId = randomUUID();
+
+    return this.prisma.$transaction(async (tx) => {
+      const admin = await this.lockUser(tx, actor.id);
+      this.requireSession(admin, actor);
+      await this.requireUnchangedPassword(tx, actor.id, passwordHash);
+      if (admin.role !== 'admin') throw new ForbiddenException();
+      const user = await this.lockUser(tx, targetId);
+      if (
+        !user ||
+        user.role !== 'trader' ||
+        user.deletedAt ||
+        !user.emailVerified
+      )
+        throw new BadRequestException(
+          'Only active, verified trader accounts can be recovered.',
+        );
+      if (user.email !== confirmEmail.trim())
+        throw new BadRequestException(
+          'Confirm the current address exactly as shown.',
+        );
+      if (normalizeEmail(user.email) === newEmail)
+        throw new BadRequestException('Enter a different email address.');
+      if (
+        !(await tx.accountRecoveryCode.findUnique({
+          where: { userId: user.id },
+        }))
+      )
+        throw new BadRequestException(
+          'The user has no saved recovery code. Do not change the account.',
+        );
+      const now = new Date();
+      const existing = await tx.accountRecoveryCase.findUnique({
+        where: { userId: user.id },
+      });
+      if (existing && existing.expiresAt > now)
+        throw new ConflictException(
+          'A recovery case is already active for this user.',
+        );
+      await this.checkAvailable(tx, user.id, newEmail);
+      await tx.accountRecoveryCase.deleteMany({ where: { userId: user.id } });
+      const expiresAt = new Date(now.getTime() + CASE_MINUTES * 60_000);
+      await tx.accountRecoveryCase.create({
+        data: {
+          id: caseId,
+          userId: user.id,
+          actorId: actor.id,
+          oldEmail: user.email,
+          newEmail,
+          authVersion: user.authVersion,
+          expiresAt,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actor.id,
+          action: 'ACCOUNT_RECOVERY_OPENED',
+          resource: 'user',
+          resourceId: user.id,
+          changes: { caseId },
+        },
+      });
+      return { caseId, expiresAt };
+    });
+  }
+
+  async sendChallenge(caseId: string, recoveryCode: string) {
+    this.feature();
+    const snapshot = await this.lookup(caseId);
+    const code = String(randomInt(100_000_000)).padStart(8, '0');
+    const issued = await this.prisma.$transaction(async (tx) => {
+      const result = await this.checkProof(tx, snapshot, recoveryCode);
+      if (!result) return null;
+      const { pending, user } = result;
+      if (pending.otpDigest) return { alreadySent: true as const };
+      const otpDigest = this.digest(
+        'inbox',
+        pending.id,
+        pending.newEmail,
+        code,
+      );
+      const minutes = Math.max(
+        1,
+        Math.floor((pending.expiresAt.getTime() - Date.now()) / 60_000),
+      );
+      await tx.accountRecoveryCase.update({
+        where: { id: pending.id },
+        data: { otpDigest },
+      });
+      return {
+        alreadySent: false as const,
+        otpDigest,
+        language: user.language,
+        newEmail: pending.newEmail,
+        minutes,
+      };
+    });
+    if (!issued) this.invalid();
+    if (issued.alreadySent) return success;
+    const delivered = await this.email.sendEmailChangeCode(
+      issued.newEmail,
+      code,
+      issued.language,
+      issued.minutes,
+    );
+    if (!delivered) {
+      // Release only this unsent challenge, not the case or failure count.
+      await this.prisma.accountRecoveryCase.updateMany({
+        where: { id: caseId, otpDigest: issued.otpDigest },
+        data: { otpDigest: null },
+      });
+      throw new ServiceUnavailableException(
+        'The verification email could not be sent. Try again.',
+      );
+    }
+    return success;
+  }
+
+  async finish(
+    caseId: string,
+    recoveryCode: string,
+    inboxCode: string,
+    password: string,
+    metadata: Metadata,
+  ) {
+    this.feature();
+    // bcrypt truncates after 72 bytes, so reject rather than silently truncate.
+    if (Buffer.byteLength(password, 'utf8') > 72)
+      throw new BadRequestException(
+        'Use a password of at most 72 UTF-8 bytes.',
+      );
+    const snapshot = await this.lookup(caseId);
+    const outcome = await this.prisma
+      .$transaction(async (tx) => {
+        const result = await this.checkProof(
+          tx,
+          snapshot,
+          recoveryCode,
+          inboxCode,
+        );
+        if (!result) return null;
+        const { pending, user } = result;
+        await this.checkAvailable(tx, user.id, pending.newEmail);
+        const nextPassword = await bcrypt.hash(password, 10);
+        const changedAt = new Date();
+        if (pending.expiresAt <= changedAt) return null;
+        const { authVersion } = await tx.user.update({
+          where: { id: user.id },
+          data: {
+            email: pending.newEmail,
+            emailVerified: true,
+            emailVerificationToken: null,
+            emailVerificationTokenExpiry: null,
+            password: nextPassword,
+            authVersion: { increment: 1 },
+          },
+          select: { authVersion: true },
+        });
+        await tx.refreshToken.updateMany({
+          where: { userId: user.id, isRevoked: false },
+          data: { isRevoked: true, revokedAt: changedAt },
+        });
+        await tx.passwordResetToken.updateMany({
+          where: { userId: user.id, usedAt: null },
+          data: { usedAt: changedAt },
+        });
+        await tx.pushToken.deleteMany({ where: { userId: user.id } });
+        await tx.accountEmailChange.deleteMany({ where: { userId: user.id } });
+        await tx.accountRecoveryCode.delete({ where: { userId: user.id } });
+        await tx.accountRecoveryCase.delete({ where: { id: pending.id } });
+        await tx.auditLog.create({
+          data: {
+            userId: user.id,
+            action: 'ACCOUNT_RECOVERY_COMPLETED',
+            resource: 'user',
+            resourceId: user.id,
+            changes: { caseId, openedBy: pending.actorId },
+          },
+        });
+        return { authVersion, user, newEmail: pending.newEmail, changedAt };
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        )
+          throw new ConflictException(
+            'The new email address is no longer available.',
+          );
+        throw error;
+      });
+    if (!outcome) this.invalid();
+    this.sockets.advanceAuthVersion(outcome.user.id, outcome.authVersion);
+    const detail = {
+      oldEmail: outcome.user.email,
+      newEmail: outcome.newEmail,
+      requestIp: metadata.ip,
+      location: metadata.location,
+      changedAt: outcome.changedAt,
+    };
+    const results = await Promise.allSettled([
+      // An old inbox may be controlled by someone else. Don't reveal the new
+      // address (including its domain) or the claimant’s network metadata there.
+      this.email.sendEmailChangedNotice(
+        outcome.user.email,
+        {
+          ...detail,
+          newEmail: '•••@•••',
+          requestIp: undefined,
+          location: undefined,
+        },
+        outcome.user.language,
+      ),
+      this.email.sendEmailChangedNotice(
+        outcome.newEmail,
+        detail,
+        outcome.user.language,
+      ),
+    ]);
+    if (results.some((result) => result.status === 'rejected' || !result.value))
+      this.logger.warn(
+        'An account recovery completion notice was not accepted for delivery',
+      );
+    return success;
+  }
+
+  private async lookup(caseId: string) {
+    const pending = await this.prisma.accountRecoveryCase.findUnique({
+      where: { id: caseId },
+    });
+    if (!pending) this.invalid();
+    return pending;
+  }
+
+  private async checkProof(
+    tx: Prisma.TransactionClient,
+    snapshot: AccountRecoveryCase,
+    recoveryCode: string,
+    inboxCode?: string,
+  ) {
+    // Same actor -> trader order as case opening. A role revocation that
+    // commits first must prevent both challenge issuance and completion.
+    if (!this.allowedAdmin(snapshot.actorId)) return null;
+    const originalAdmin = await this.lockUser(tx, snapshot.actorId);
+    if (originalAdmin?.role !== 'admin' || originalAdmin.deletedAt) return null;
+    const user = await this.lockUser(tx, snapshot.userId);
+    const pending = await tx.accountRecoveryCase.findUnique({
+      where: { id: snapshot.id },
+    });
+    if (
+      !user ||
+      !pending ||
+      !user.emailVerified ||
+      user.deletedAt ||
+      user.role !== 'trader' ||
+      user.email !== pending.oldEmail ||
+      user.authVersion !== pending.authVersion ||
+      pending.expiresAt <= new Date() ||
+      pending.attempts >= MAX_ATTEMPTS ||
+      !this.allowedAdmin(pending.actorId)
+    )
+      return null;
+    const saved = await tx.accountRecoveryCode.findUnique({
+      where: { userId: user.id },
+    });
+    const savedMatches = this.matches(
+      saved?.digest,
+      this.digest('saved', user.id, recoveryCode),
+    );
+    const inboxMatches =
+      inboxCode === undefined ||
+      this.matches(
+        pending.otpDigest,
+        this.digest('inbox', pending.id, pending.newEmail, inboxCode),
+      );
+    if (!savedMatches || !inboxMatches) {
+      // Persist failed attempts even when the caller gets a generic error.
+      await tx.accountRecoveryCase.update({
+        where: { id: pending.id },
+        data: { attempts: { increment: 1 } },
+      });
+      return null;
+    }
+    return { pending, user };
+  }
+
+  private async lockUser(tx: Prisma.TransactionClient, id: string) {
+    const [user] = await tx.$queryRaw<User[]>`
+      SELECT "id", "email", "language", "role", "deletedAt", "authVersion", "emailVerified"
+      FROM "user" WHERE "id" = ${id} FOR NO KEY UPDATE
+    `;
+    return user;
+  }
+
+  private requireSession(
+    user: User | undefined,
+    session: Session,
+  ): asserts user is User {
+    if (!user || user.deletedAt || user.authVersion !== session.authVersion)
+      throw new ForbiddenException();
+  }
+
+  // Share the durable account-email reauthentication budget with self-service.
+  // An IP-only limit is not sufficient across proxies or several API instances.
+  private async reservePasswordAttempt(session: Session) {
+    await this.prisma.$transaction(async (tx) => {
+      this.requireSession(await this.lockUser(tx, session.id), session);
+      const now = new Date();
+      const rate = await tx.accountEmailChangeRate.findUnique({
+        where: { userId: session.id },
+      });
+      const active = !!rate && rate.expiresAt > now;
+      if (active && rate.attempts >= MAX_ATTEMPTS)
+        throw new HttpException(
+          'Too many credential checks. Try again later.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      const data = {
+        startsAt: active ? rate.startsAt : now,
+        expiresAt: active
+          ? rate.expiresAt
+          : new Date(now.getTime() + 15 * 60_000),
+        attempts: active ? rate.attempts + 1 : 1,
+      };
+      await tx.accountEmailChangeRate.upsert({
+        where: { userId: session.id },
+        create: { userId: session.id, ...data },
+        update: data,
+      });
+    });
+  }
+
+  private async verifyPassword(userId: string, password: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { password: true },
+    });
+    if (!user || !(await bcrypt.compare(password, user.password)))
+      throw new ForbiddenException('Could not verify your current password.');
+    return user.password;
+  }
+
+  private async requireUnchangedPassword(
+    tx: Prisma.TransactionClient,
+    id: string,
+    passwordHash: string,
+  ) {
+    const user = await tx.user.findUnique({
+      where: { id },
+      select: { password: true },
+    });
+    if (user?.password !== passwordHash)
+      throw new ForbiddenException('Sign in again.');
+  }
+
+  private async checkAvailable(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    email: string,
+  ) {
+    if (
+      await tx.user.findFirst({
+        where: {
+          id: { not: userId },
+          email: { equals: email, mode: 'insensitive' },
+        },
+        select: { id: true },
+      })
+    )
+      throw new ConflictException('The new email address is already in use.');
+  }
+
+  private allowedAdmin(id: string) {
+    const adminIds = (
+      this.config.get<string>('ADMIN_USER_MANAGEMENT_ADMIN_IDS') ?? ''
+    )
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const ids = (this.config.get<string>('ACCOUNT_RECOVERY_ADMIN_IDS') ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    return (
+      [...ids, ...adminIds].every((value) => isUUID(value)) &&
+      ids.includes(id) &&
+      adminIds.includes(id)
+    );
+  }
+
+  private requireRecoveryAdmin(id: string) {
+    if (!this.allowedAdmin(id))
+      throw new ForbiddenException('Account recovery permission is required.');
+  }
+
+  private feature() {
+    if (this.config.get<string>('ACCOUNT_RECOVERY_ENABLED') !== 'true')
+      throw new NotFoundException();
+    this.key();
+  }
+
+  private key() {
+    const key = this.config.get<string>('ACCOUNT_RECOVERY_SECRET');
+    if (!key || !/^[a-f0-9]{64}$/i.test(key))
+      throw new ServiceUnavailableException(
+        'Account recovery is temporarily unavailable.',
+      );
+    return Buffer.from(key, 'hex');
+  }
+
+  private digest(purpose: string, ...values: string[]) {
+    return createHmac('sha256', this.key())
+      .update(
+        JSON.stringify(['zenlot:account-recovery:v1', purpose, ...values]),
+      )
+      .digest('hex');
+  }
+
+  private matches(expected: string | null | undefined, actual: string) {
+    const left = Buffer.from(expected ?? '', 'hex');
+    const right = Buffer.from(actual, 'hex');
+    return left.length === right.length && timingSafeEqual(left, right);
+  }
+
+  private invalid(): never {
+    throw new BadRequestException(
+      'The recovery case or code is invalid or expired.',
+    );
+  }
+}

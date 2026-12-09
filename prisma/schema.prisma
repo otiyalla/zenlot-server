@@ -175,6 +175,8 @@ model user {
   passwordResetTokens          PasswordResetToken[]
   emailChange                  AccountEmailChange?
   emailChangeRate              AccountEmailChangeRate?
+  accountRecoveryCode          AccountRecoveryCode?
+  accountRecoveryCase          AccountRecoveryCase?
   auditLogs                    auditLog[]
   riskProfile                  riskProfile?
   drawdownState                drawdownState?
@@ -573,4 +575,25 @@ model behavioralReport {
   generatedAt    DateTime @default(now())
 
   @@index([userId])
+}
+
+model AccountRecoveryCode {
+  userId String @id
+  user   user   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  digest String
+}
+
+model AccountRecoveryCase {
+  id          String   @id
+  userId      String   @unique
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actorId     String
+  oldEmail    String   @db.VarChar(256)
+  newEmail    String   @db.VarChar(256)
+  authVersion Int
+  otpDigest   String?
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+
+  @@index([expiresAt])
 }
