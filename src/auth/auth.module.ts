@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
+import { EmailChangeController } from './email-change.controller';
+import { EmailChangeService } from './email-change.service';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { defaultExpiresIn, resolveExpiration } from './auth.constants';
@@ -42,13 +44,14 @@ import {
   ],
   providers: [
     AuthService,
+    EmailChangeService,
     RefreshTokenCleanupProcessor,
     {
       provide: APP_GUARD,
       useClass: AuthGuard,
     },
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, EmailChangeController],
   exports: [AuthService],
 })
 export class AuthModule {}

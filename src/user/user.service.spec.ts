@@ -681,49 +681,22 @@ describe('UserService', () => {
   });
 
   it.each([undefined, 'America/Toronto'])(
-    'spends outstanding reset links in the same transaction as a recovery address change (%s)',
+    'rejects a direct recovery address change without updating anything (%s)',
     async (timezone) => {
-      const tx = {
-        $queryRaw: jest.fn().mockResolvedValue([{ email: 'Old@Example.com' }]),
-        user: {
-          findUniqueOrThrow: jest.fn().mockResolvedValue({ timezone: 'UTC' }),
-          findFirst: jest.fn().mockResolvedValue(null),
-          update: jest
-            .fn()
-            .mockResolvedValue({ id: 'user-1', email: 'new@example.com' }),
-        },
-        notificationPreference: {
-          findUnique: jest.fn().mockResolvedValue(null),
-        },
-        passwordResetToken: {
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        },
-      };
-      prisma.$transaction.mockImplementationOnce(
-        async (callback: (client: typeof tx) => Promise<unknown>) =>
-          callback(tx),
-      );
+      prisma.$queryRaw.mockResolvedValue([{ email: 'Old@Example.com' }]);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({ timezone: 'UTC' });
+      prisma.notificationPreference.findUnique.mockResolvedValue(null);
 
-      await service.update('user-1', {
-        email: 'New@Example.com',
-        timezone,
-      } as UpdateUserDto);
+      await expect(
+        service.update('user-1', {
+          email: 'New@Example.com',
+          timezone,
+        } as UpdateUserDto),
+      ).rejects.toThrow('Email changes require verification.');
 
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.user.update).not.toHaveBeenCalled();
       expect(prisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
-      expect(tx.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ email: 'new@example.com' }),
-        }),
-      );
-      expect(tx.passwordResetToken.updateMany).toHaveBeenCalledWith({
-        where: { userId: 'user-1', usedAt: null },
-        data: { usedAt: expect.any(Date) },
-      });
-      expect(tx.user.update.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.passwordResetToken.updateMany.mock.invocationCallOrder[0],
-      );
+      expect(userGateway.emitUserUpdate).not.toHaveBeenCalled();
     },
   );
 
@@ -736,11 +709,12 @@ describe('UserService', () => {
 
     await service.update('user-1', {
       email: 'legacy@example.com',
+      fname: 'Updated',
     } as UpdateUserDto);
 
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ email: 'Legacy@Example.com' }),
+        data: { fname: 'Updated', updatedAt: expect.any(Date) },
       }),
     );
     expect(prisma.user.findFirst).not.toHaveBeenCalled();
