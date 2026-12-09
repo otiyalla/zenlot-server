@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { JournalService } from './journal.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateJournalDto } from './dto/create-journal.dto';
@@ -159,30 +159,171 @@ describe('JournalService', () => {
     );
   });
 
-  it('uses the safe author selection when updating a journal', async () => {
-    await service.update('journal-1', { title: 'Updated review' });
+  describe('updateByUser', () => {
+    const owner = createDto.userId;
 
-    expect(prisma.journal.update).toHaveBeenCalledWith({
-      where: { id: 'journal-1' },
-      data: { title: 'Updated review' },
-      include: SAFE_AUTHOR_INCLUDE,
-    });
-  });
+    it('updates a standalone journal scoped to its owner', async () => {
+      prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: null });
 
-  it('uses the safe author selection for both ownership lookup and user-scoped update', async () => {
-    await service.updateByUser('journal-1', createDto.userId, {
-      title: 'Updated review',
+      await service.updateByUser('journal-1', owner, {
+        title: 'Updated review',
+      });
+
+      expect(prisma.journal.findFirst).toHaveBeenCalledWith({
+        where: { id: 'journal-1', userId: owner },
+        select: { tradeId: true },
+      });
+      expect(prisma.journal.update).toHaveBeenCalledWith({
+        where: { id: 'journal-1', userId: owner, tradeId: null },
+        data: { title: 'Updated review' },
+        include: SAFE_AUTHOR_INCLUDE,
+      });
+      expect(prisma.trade.update).not.toHaveBeenCalled();
     });
 
-    expect(prisma.journal.findFirst).toHaveBeenCalledWith({
-      where: { id: 'journal-1', userId: createDto.userId },
-      include: SAFE_AUTHOR_INCLUDE,
+    it.each([undefined, '', 'Linked review'])(
+      'updates the linked journal without writing the trade (title: %s)',
+      async (title) => {
+        prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: 'trade-1' });
+
+        await service.updateByUser('journal-1', owner, {
+          tradeId: 'trade-1',
+          title,
+          plainText: 'Changed note',
+          editorState: '{}',
+          tags: ['review'],
+        });
+
+        expect(prisma.journal.update).toHaveBeenCalledWith({
+          where: { id: 'journal-1', userId: owner, tradeId: 'trade-1' },
+          data: {
+            ...(title === undefined ? {} : { title }),
+            plainText: 'Changed note',
+            editorState: '{}',
+            tags: ['review'],
+          },
+          include: SAFE_AUTHOR_INCLUDE,
+        });
+        expect(prisma.trade.findFirst).not.toHaveBeenCalled();
+        expect(prisma.trade.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a trade ID that does not match the owned journal relationship', async () => {
+      prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: 'trade-1' });
+
+      await expect(
+        service.updateByUser('journal-1', owner, {
+          tradeId: 'unrelated-trade',
+          plainText: 'Changed note',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(prisma.journal.update).not.toHaveBeenCalled();
+      expect(prisma.trade.update).not.toHaveBeenCalled();
     });
-    expect(prisma.journal.update).toHaveBeenCalledWith({
-      where: { id: 'journal-1' },
-      data: { title: 'Updated review' },
-      include: SAFE_AUTHOR_INCLUDE,
+
+    it('does not use an unrelated trade ID when the URL journal is missing', async () => {
+      prisma.journal.findFirst.mockResolvedValueOnce(null);
+
+      await expect(
+        service.updateByUser('missing-journal', owner, { tradeId: 'trade-1' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(prisma.trade.findFirst).not.toHaveBeenCalled();
+      expect(prisma.trade.update).not.toHaveBeenCalled();
     });
+
+    it('keeps legacy content editable and tolerates metadata echoed by released clients', async () => {
+      prisma.journal.findFirst.mockResolvedValueOnce(null);
+      prisma.trade.findFirst.mockResolvedValueOnce({
+        symbol: 'EURUSD',
+        tags: ['plan'],
+      });
+      prisma.trade.update.mockResolvedValueOnce({
+        id: 'trade-1',
+        plainText: 'Changed note',
+      });
+
+      await expect(
+        service.updateByUser('trade-1', owner, {
+          tradeId: 'trade-1',
+          title: '',
+          symbol: 'EURUSD',
+          tags: ['plan'],
+          plainText: 'Changed note',
+          editorState: '{}',
+        }),
+      ).resolves.toEqual({
+        id: 'trade-1',
+        tradeId: 'trade-1',
+        plainText: 'Changed note',
+      });
+
+      const where = { id: 'trade-1', userId: owner, plainText: { not: null } };
+      expect(prisma.trade.findFirst).toHaveBeenCalledWith({
+        where,
+        select: { symbol: true, tags: true },
+      });
+      expect(prisma.trade.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where,
+          data: { plainText: 'Changed note', editorState: '{}' },
+        }),
+      );
+      expect(prisma.journal.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { title: 'Cannot be stored on trade' },
+      { tags: ['overwrites-trade-tags'] },
+      { symbol: 'GBPUSD' },
+      { isPinned: true },
+      { isArchived: true },
+    ])(
+      'rejects unsupported legacy metadata %o without writing',
+      async (dto) => {
+        prisma.journal.findFirst.mockResolvedValueOnce(null);
+        prisma.trade.findFirst.mockResolvedValueOnce({
+          symbol: 'EURUSD',
+          tags: ['plan'],
+        });
+
+        await expect(
+          service.updateByUser('trade-1', owner, {
+            tradeId: 'trade-1',
+            ...dto,
+          }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(prisma.trade.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['a foreign trade', 'a trade without an existing note'])(
+      'cannot write %s through the legacy note path',
+      async () => {
+        prisma.journal.findFirst.mockResolvedValueOnce(null);
+        prisma.trade.findFirst.mockResolvedValueOnce(null);
+
+        await expect(
+          service.updateByUser('trade-1', owner, {
+            tradeId: 'trade-1',
+            plainText: 'Changed note',
+          }),
+        ).rejects.toBeInstanceOf(NotFoundException);
+
+        expect(prisma.trade.findFirst).toHaveBeenCalledWith({
+          where: {
+            id: 'trade-1',
+            userId: owner,
+            plainText: { not: null },
+          },
+          select: { symbol: true, tags: true },
+        });
+        expect(prisma.trade.update).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('create', () => {
