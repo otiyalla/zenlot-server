@@ -9,9 +9,10 @@ import {
   Delete,
   Query,
   Request,
-  ForbiddenException,
   ParseUUIDPipe,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { assertAdminManagementAccess } from '../admin/admin-management.guard';
 import * as Sentry from '@sentry/nestjs';
 import { JournalService } from './journal.service';
 import { CreateJournalDto } from './dto/create-journal.dto';
@@ -34,7 +35,10 @@ import {
 export class JournalController {
   private readonly logger = new Logger(JournalController.name);
 
-  constructor(private readonly journalService: JournalService) {}
+  constructor(
+    private readonly journalService: JournalService,
+    private readonly config: ConfigService,
+  ) {}
 
   @Post()
   @ApiOperation({ summary: 'Create a journal entry' })
@@ -128,10 +132,10 @@ export class JournalController {
     @Param('userId', ParseUUIDPipe) userId: string,
     @Request() req: AuthenticatedRequest,
   ): Promise<IJournal[]> {
+    if (req.user.id !== userId) {
+      assertAdminManagementAccess(this.config, req.user);
+    }
     try {
-      if (req.user.id !== userId && req.user.role !== 'admin') {
-        throw new ForbiddenException('Cannot access another user journals');
-      }
       return await this.journalService.findByUserId(userId);
     } catch (error) {
       this.logger.error('Error fetching user journal entries', error);
