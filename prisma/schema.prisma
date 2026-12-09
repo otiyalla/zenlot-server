@@ -175,6 +175,9 @@ model user {
   passwordResetTokens          PasswordResetToken[]
   emailChange                  AccountEmailChange?
   emailChangeRate              AccountEmailChangeRate?
+  accountRecoveryCode          AccountRecoveryCode?
+  accountRecoveryCase          AccountRecoveryCase?
+  accountRecoveryCodeCandidate AccountRecoveryCodeCandidate?
   auditLogs                    auditLog[]
   riskProfile                  riskProfile?
   drawdownState                drawdownState?
@@ -184,6 +187,7 @@ model user {
   emailVerified                Boolean                 @default(false)
   emailVerificationToken       String?
   emailVerificationTokenExpiry DateTime?
+  currentEmailVerification     CurrentEmailVerification?
   pushTokens                   pushToken[]
   notificationPreference       notificationPreference?
   tradingPlans                 tradingPlan[]
@@ -573,4 +577,55 @@ model behavioralReport {
   generatedAt    DateTime @default(now())
 
   @@index([userId])
+}
+
+model AccountRecoveryCode {
+  userId String @id
+  user   user   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  digest String
+}
+
+model AccountRecoveryCase {
+  id          String   @id
+  userId      String   @unique
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actorId     String
+  oldEmail    String   @db.VarChar(256)
+  newEmail    String   @db.VarChar(256)
+  authVersion Int
+  otpDigest   String?
+  otpDeliveryLeaseUntil DateTime?
+  otpDeliveredAt DateTime?
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+
+model AccountRecoveryCodeCandidate {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  digest      String
+  authVersion Int
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+/// Rate window and pending current-inbox proof; a password or code is never stored.
+model CurrentEmailVerification {
+  userId          String    @id
+  user            user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestCount    Int
+  windowExpiresAt DateTime
+  email           String?   @db.VarChar(256)
+  authVersion     Int?
+  codeDigest      String?   @db.VarChar(64)
+  issuedAt        DateTime?
+  codeExpiresAt   DateTime?
+  deliveredAt     DateTime?
+  attempts        Int       @default(0)
+
+  @@index([windowExpiresAt])
 }

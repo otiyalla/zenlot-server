@@ -52,8 +52,20 @@ export class RefreshTokenCleanupProcessor
     await this.prisma.accountEmailChange.deleteMany({
       where: { expiresAt: { lt: now } },
     });
+    await this.prisma.accountRecoveryCodeCandidate.deleteMany({
+      where: { expiresAt: { lt: now } },
+    });
+    await this.prisma.accountRecoveryCase.deleteMany({
+      where: { expiresAt: { lt: now } },
+    });
     await this.prisma.accountEmailChangeRate.deleteMany({
       where: { expiresAt: { lt: now } },
+    });
+    await this.prisma.currentEmailVerification.deleteMany({
+      where: {
+        windowExpiresAt: { lt: now },
+        OR: [{ codeExpiresAt: null }, { codeExpiresAt: { lt: now } }],
+      },
     });
   }
 }
