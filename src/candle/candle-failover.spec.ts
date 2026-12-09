@@ -9,7 +9,7 @@ const step = 15 * 60_000;
 const start = Date.UTC(2026, 11, 8, 19, 45);
 const now = start + 1_000;
 
-function fixture() {
+function fixture(separateStores = false) {
   type Row = Omit<Candle, 'ts'> & { ts: Date; source: CandleSource };
   const rows: Row[] = [
     {
@@ -22,7 +22,7 @@ function fixture() {
     },
   ];
   let active: CandleSource | undefined;
-  const candle = {
+  const cache = (rows: Row[]) => ({
     findFirst: jest.fn(() => Promise.resolve(rows.at(-1))),
     findMany: jest.fn(
       ({
@@ -49,10 +49,12 @@ function fixture() {
       else rows[index] = create;
       return Promise.resolve();
     }),
-  };
+  });
+  const candle = cache(rows);
+  const providerRows: Row[] = separateStores ? [] : rows;
   const db = {
     candle,
-    candleProviderBar: candle,
+    candleProviderBar: cache(providerRows),
     candleFeed: {
       findUnique: jest.fn(() =>
         Promise.resolve(active ? { source: active } : null),
@@ -94,6 +96,74 @@ describe('Automatic candle failover', () => {
     delete process.env.CANDLE_FAILOVER_ENABLED;
     jest.restoreAllMocks();
   });
+  it.each(['historical page', 'weekend chart'] as const)(
+    'returns provider-specific history after a restart for a %s',
+    async (request) => {
+      const { primary, backup, service, db, rows } = fixture(true);
+      rows.length = 0;
+      const fridayLastBar = Date.UTC(2026, 11, 11, 21, 45);
+      const weekend = Date.UTC(2026, 11, 12, 12);
+      const to = request === 'weekend chart' ? weekend : start - 6 * step;
+      const from =
+        request === 'weekend chart' ? fridayLastBar - 3 * step : to - 4 * step;
+      if (request === 'weekend chart') {
+        jest.spyOn(Date, 'now').mockReturnValue(weekend);
+        const fetch = primary.fetchCandles.getMockImplementation();
+        if (!fetch) throw new Error('Missing fixture provider');
+        primary.fetchCandles.mockImplementation((pair, timeframe, from, to) =>
+          fetch(pair, timeframe, from, Math.min(to, fridayLastBar)),
+        );
+      }
+      const query = { symbol: 'EURUSD', timeframe: 'M15' as const, from, to };
+      const initial = await service.getCandles(query);
+      expect(initial.source).toBe('massive');
+      expect(initial.candles.length).toBeGreaterThan(0);
+      expect(db.candleFeed.upsert).not.toHaveBeenCalled();
+      expect(db.candle.upsert).not.toHaveBeenCalled();
+      primary.fetchCandles.mockClear().mockResolvedValue([]);
+      backup.fetchCandles.mockClear().mockResolvedValue([]);
+      const restarted = new CandleService(db as never, [primary, backup]);
+      await expect(restarted.getCandles(query)).resolves.toEqual(initial);
+      expect(backup.fetchCandles).not.toHaveBeenCalled();
+      if (request === 'historical page') {
+        expect(primary.fetchCandles).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('repairs an older weekday hole using only the active provider', async () => {
+    const { primary, backup, service, db, rows, candles } = fixture();
+    const from = start - 12 * step;
+    const missing = from + 3 * step;
+    rows.splice(
+      0,
+      rows.length,
+      ...candles(from, start)
+        .filter((bar) => bar.ts !== missing)
+        .map((bar) => ({
+          ...bar,
+          ts: new Date(bar.ts),
+          source: 'massive' as const,
+        })),
+    );
+    await db.candleFeed.upsert({ create: { source: 'massive' } });
+    const chart = await service.getCandles({
+      symbol: 'EURUSD',
+      timeframe: 'M15',
+      from,
+      to: now,
+    });
+    expect(chart.source).toBe('massive');
+    expect(chart.candles.map((bar) => bar.time)).toContain(missing / 1000);
+    expect(primary.fetchCandles).toHaveBeenCalledWith(
+      'EURUSD',
+      'M15',
+      missing,
+      missing + step - 1,
+    );
+    expect(backup.fetchCandles).not.toHaveBeenCalled();
+  });
+
   it.each([403, 429, 504])(
     'switches safely on primary HTTP %s',
     async (status) => {

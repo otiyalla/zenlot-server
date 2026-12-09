@@ -196,7 +196,16 @@ export class CandleService {
         where: { pair, timeframe },
         orderBy: [{ ts: 'desc' }, { updatedAt: 'desc' }],
         select: { source: true },
-      }));
+      })) ??
+      // Historical and closed-market fills do not activate a live feed.
+      // Recover their source without promoting it or merging multiple feeds.
+      (enabled
+        ? await this.prisma.candleProviderBar.findFirst({
+            where: { pair, timeframe },
+            orderBy: [{ ts: 'desc' }, { updatedAt: 'desc' }, { source: 'asc' }],
+            select: { source: true },
+          })
+        : undefined);
     let source = this.providers.find((p) => p.source === head?.source)?.source;
     if (
       enabled &&
@@ -226,9 +235,39 @@ export class CandleService {
     if (edges.length)
       existing = await this.readRange(pair, timeframe, from, to, source);
 
+    if (source) {
+      existing = await this.repairInteriorGaps(
+        pair,
+        timeframe,
+        from,
+        to,
+        now,
+        source,
+        existing,
+      );
+    }
+    return this.toSeries(
+      pair,
+      timeframe,
+      existing,
+      source,
+      enabled && to >= now - LIVE_WINDOW_TOLERANCE_MS ? false : undefined,
+    );
+  }
+
+  private async repairInteriorGaps(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    now: number,
+    source: CandleSource,
+    existing: Candle[],
+  ): Promise<Candle[]> {
+    const barMs = timeframeSpec(timeframe).durationMs;
     let repairs = 0;
     for (const gap of detectGaps(existing, from, to, barMs, now)) {
-      if (gap.reason !== 'interior' || !source) continue;
+      if (gap.reason !== 'interior') continue;
       if (repairs >= MAX_INTERIOR_FILLS) break;
       const key = `${pair}:${timeframe}:${source}:${gap.from}:${gap.to}`;
       if ((this.interiorRetry.get(key) ?? 0) > now) continue;
@@ -243,15 +282,9 @@ export class CandleService {
       repairs++;
       await this.fillGap(pair, timeframe, gap.from, gap.to + barMs - 1, source);
     }
-    if (repairs)
-      existing = await this.readRange(pair, timeframe, from, to, source);
-    return this.toSeries(
-      pair,
-      timeframe,
-      existing,
-      source,
-      enabled && to >= now - LIVE_WINDOW_TOLERANCE_MS ? false : undefined,
-    );
+    return repairs
+      ? this.readRange(pair, timeframe, from, to, source)
+      : existing;
   }
 
   private async loadResilientSeries(
@@ -303,6 +336,22 @@ export class CandleService {
         count >= minCount && openBars[0].ts <= earliestCoveredBy + duration
       );
     };
+    const readFreshSeries = async (selected: CandleSource) => {
+      const bars = await this.readRange(pair, timeframe, from, to, selected);
+      const history =
+        to - from > 3 * duration
+          ? await this.repairInteriorGaps(
+              pair,
+              timeframe,
+              from,
+              to,
+              now,
+              selected,
+              bars,
+            )
+          : bars;
+      return this.toSeries(pair, timeframe, history, selected, false);
+    };
     const candidates = this.providers.filter((provider) =>
       provider.isConfigured(),
     );
@@ -327,14 +376,7 @@ export class CandleService {
         result.source,
         complete,
       );
-      const selected = recovered ?? result.source;
-      return this.toSeries(
-        pair,
-        timeframe,
-        await this.readRange(pair, timeframe, from, to, selected),
-        selected,
-        false,
-      );
+      return readFreshSeries(recovered ?? result.source);
     }
     for (const provider of candidates) {
       if (provider.source === active?.source) continue;
@@ -347,13 +389,7 @@ export class CandleService {
       );
       if (!backup || !complete(backup.candles)) continue;
       await this.activateFeed(pair, timeframe, backup);
-      return this.toSeries(
-        pair,
-        timeframe,
-        await this.readRange(pair, timeframe, from, to, backup.source),
-        backup.source,
-        false,
-      );
+      return readFreshSeries(backup.source);
     }
     // A partial or delayed response is not a substitute for fresh data.
     // A live socket still needs to tell an open chart that data is delayed even
