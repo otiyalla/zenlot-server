@@ -13,6 +13,8 @@ import { sanitizeApiKey } from '../util/api-key.util';
 
 const TWELVEDATA_BASE_URL = 'https://api.twelvedata.com';
 const MAX_OUTPUTSIZE = 5000; // TwelveData hard cap per request.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_DAILY_OUTPUTSIZE = 302; // 300-day API window plus one label on either side.
 
 interface TwelveDataBar {
   datetime: string;
@@ -65,16 +67,29 @@ export class TwelveDataCandleProvider implements CandleProvider {
 
     const symbol = toTwelveDataSymbol(pair);
     const interval = timeframeSpec(timeframe).twelveData;
+    // D1 uses exchange calendar dates, not a UTC intraday timezone override.
+    // Its end date is exclusive; pad both boundaries, then trim to the
+    // original window without shifting any of the provider's candle labels.
+    const daily = timeframe === 'D1';
+    const dateWindow = daily
+      ? {
+          start_date: toDateLabel(from - DAY_MS),
+          end_date: toDateLabel(to + DAY_MS),
+          outputsize: MAX_DAILY_OUTPUTSIZE,
+        }
+      : {
+          start_date: toUtcParam(from),
+          end_date: toUtcParam(to),
+          outputsize: MAX_OUTPUTSIZE,
+          timezone: 'UTC',
+        };
 
     const { data } = await this.client<TwelveDataResponse>({
       url: '/time_series',
       params: {
         symbol,
         interval,
-        start_date: toUtcParam(from),
-        end_date: toUtcParam(to),
-        outputsize: MAX_OUTPUTSIZE,
-        timezone: 'UTC',
+        ...dateWindow,
         format: 'JSON',
         apikey: this.apiKey,
       },
@@ -90,8 +105,13 @@ export class TwelveDataCandleProvider implements CandleProvider {
     return values
       .map((bar) => parseBar(bar))
       .filter((bar): bar is Candle => bar !== null)
+      .filter((bar) => !daily || (bar.ts >= from && bar.ts <= to))
       .sort((a, b) => a.ts - b.ts);
   }
+}
+
+function toDateLabel(epochMs: number): string {
+  return new Date(epochMs).toISOString().slice(0, 10);
 }
 
 /** TwelveData accepts "YYYY-MM-DD HH:mm:ss" in the requested timezone (UTC). */

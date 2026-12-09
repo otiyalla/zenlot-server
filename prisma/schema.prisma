@@ -502,6 +502,33 @@ model candle {
   @@index([pair, timeframe, ts(sort: Desc)])
 }
 
+// Additive cache: keep legacy writers compatible and isolate each price feed.
+model candleProviderBar {
+  pair      String
+  timeframe String
+  ts        DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float?
+  source    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([pair, timeframe, source, ts])
+}
+
+// The active provider for a series stays stable across server restarts.
+model candleFeed {
+  pair      String
+  timeframe String
+  source    String
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([pair, timeframe])
+}
+
 // Behavioral intelligence report across a user's evaluated trade history.
 model behavioralReport {
   id             String   @id @default(uuid())
