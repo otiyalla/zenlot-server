@@ -315,6 +315,31 @@ describe('PostTradeGradingService.getVerdictForTrade', () => {
     expect(result.aiCoaching).toBe('Solid, disciplined trade.');
   });
 
+  it("returns the trade's R-multiple and id with the verdict", async () => {
+    const { service, tradeFindFirst } = makeService({
+      tradeFindFirst: jest
+        .fn()
+        .mockResolvedValue({ ...tradeRow, rMultiple: -1.4 }),
+      verdictFindFirst: jest.fn().mockResolvedValue({
+        verdict: 'bad_trade',
+        lucky: false,
+        processScore: 36,
+        outcome: 'loss',
+        matrix: 'bad_process_loss',
+        coachingFocus: 'setup_quality',
+        aiCoaching: null,
+        createdAt: new Date('2026-06-26T01:00:00.000Z'),
+      }),
+    });
+
+    const result = await service.getVerdictForTrade(USER_ID, TRADE_ID);
+    expect(result.rMultiple).toBe(-1.4);
+    expect(result.tradeId).toBe(TRADE_ID);
+    expect(tradeFindFirst).toHaveBeenCalledWith({
+      where: { id: TRADE_ID, userId: USER_ID },
+    });
+  });
+
   it('throws 404 when no verdict exists for the trade', async () => {
     const { service } = makeService({
       verdictFindFirst: jest.fn().mockResolvedValue(null),

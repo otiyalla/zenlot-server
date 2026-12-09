@@ -152,7 +152,11 @@ export class PostTradeGradingService {
     if (!row) {
       throw new NotFoundException('No verdict found for this trade');
     }
-    return this.toVerdictContract(row);
+    // The verdict row stores no R-multiple; it is the trade's own result.
+    const tradeRow = await this.prisma.trade.findFirst({
+      where: { id: tradeId, userId },
+    });
+    return this.toVerdictContract(row, tradeId, tradeRow);
   }
 
   // ─── Persistence ─────────────────────────────────────────────────────────
@@ -429,8 +433,14 @@ export class PostTradeGradingService {
     };
   }
 
-  private toVerdictContract(row: tradeVerdict): TradeVerdictWithCoaching {
+  private toVerdictContract(
+    row: tradeVerdict,
+    tradeId: string,
+    tradeRow: trade | null,
+  ): TradeVerdictWithCoaching {
     return {
+      tradeId,
+      rMultiple: tradeRow?.rMultiple ?? 0,
       verdict: row.verdict as TradeVerdict['verdict'],
       lucky: row.lucky,
       processScore: row.processScore,
@@ -447,5 +457,8 @@ export class PostTradeGradingService {
  * async `aiCoaching` column (null until the coaching processor populates it).
  */
 export interface TradeVerdictWithCoaching extends TradeVerdict {
+  tradeId: string;
+  /** The trade's R-multiple result, read from the trade (not the verdict row). */
+  rMultiple: number;
   aiCoaching: string | null;
 }
