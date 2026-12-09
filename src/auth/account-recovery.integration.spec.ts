@@ -140,13 +140,22 @@ integration('verified recovery with disposable PostgreSQL', () => {
     expect(recipient).toBe(f.newEmail);
     expect(otp).toMatch(/^\d{8}$/);
     await expect(
-      f.service.finish(caseId, 'x'.repeat(32), otp, f.password, {}),
+      f.service.finish(caseId, 'x'.repeat(32), otp, 'Replacement1!', {}),
     ).rejects.toMatchObject({ status: 400 });
     expect(
       (await db.user.findUniqueOrThrow({ where: { id: f.trader.id } })).email,
     ).toBe(f.trader.email);
+    await expect(
+      f.service.finish(caseId, code, otp, 'abcdefgh', {}),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await db.accountRecoveryCase.count({ where: { id: caseId } })).toBe(
+      1,
+    );
+    expect(
+      (await db.user.findUniqueOrThrow({ where: { id: f.trader.id } })).email,
+    ).toBe(f.trader.email);
     const finish = () =>
-      f.service.finish(caseId, code, otp, 'replacement-fixture-password', {
+      f.service.finish(caseId, code, otp, 'Replacement1!', {
         ip: '192.0.2.8',
         location: 'Ottawa, Canada',
       });
@@ -157,9 +166,7 @@ integration('verified recovery with disposable PostgreSQL', () => {
     });
     expect(updated.email).toBe(f.newEmail);
     expect(updated.authVersion).toBe(f.trader.authVersion + 1);
-    expect(
-      await bcrypt.compare('replacement-fixture-password', updated.password),
-    ).toBe(true);
+    expect(await bcrypt.compare('Replacement1!', updated.password)).toBe(true);
     expect(
       await db.refreshToken.count({
         where: { userId: f.trader.id, isRevoked: false },

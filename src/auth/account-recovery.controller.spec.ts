@@ -26,7 +26,7 @@ describe('Account recovery HTTP contract', () => {
   const body = {
     ...proof,
     inboxCode: '01234567',
-    newPassword: 'fixture-new-password',
+    newPassword: 'Replacement1!',
   };
   const service = {
     open: jest.fn(),
@@ -126,6 +126,15 @@ describe('Account recovery HTTP contract', () => {
       { ip: '192.0.2.10' },
     );
   });
+  it.each(['abcdefgh', 'abcdefg1', 'abcdef1?', 'a'.repeat(71) + '1!'])(
+    'rejects incompatible passwords before invoking recovery',
+    async (newPassword) => {
+      const response = await post('complete', { ...body, newPassword });
+      expect(response.statusCode).toBe(400);
+      expect(response.body).toContain('Use 8–72 characters');
+      expect(service.finish).not.toHaveBeenCalled();
+    },
+  );
   it('does not forward an unexpected database or mail error with proof data', async () => {
     service.finish.mockRejectedValueOnce(new Error('sensitive sentinel'));
     const response = await post('complete', body);

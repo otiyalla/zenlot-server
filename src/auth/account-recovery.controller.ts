@@ -9,6 +9,10 @@ import {
   Request,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  RECOVERY_PASSWORD_MESSAGE,
+  RECOVERY_PASSWORD_PATTERN,
+} from './account-recovery-password';
 import { RouteConfig } from '@nestjs/platform-fastify';
 import {
   IsEmail,
@@ -58,8 +62,7 @@ class CompleteRecoveryDto extends RecoveryProofDto {
   inboxCode: string;
 
   @IsString()
-  @MinLength(8)
-  @MaxLength(72)
+  @Matches(RECOVERY_PASSWORD_PATTERN, { message: RECOVERY_PASSWORD_MESSAGE })
   newPassword: string;
 }
 

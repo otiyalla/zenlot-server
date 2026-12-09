@@ -9,6 +9,10 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  RECOVERY_PASSWORD_MESSAGE,
+  RECOVERY_PASSWORD_PATTERN,
+} from './account-recovery-password';
 import { ConfigService } from '@nestjs/config';
 import { isUUID } from 'class-validator';
 import * as bcrypt from 'bcryptjs';
@@ -220,11 +224,8 @@ export class AccountRecoveryService {
     metadata: Metadata,
   ) {
     this.feature();
-    // bcrypt truncates after 72 bytes, so reject rather than silently truncate.
-    if (Buffer.byteLength(password, 'utf8') > 72)
-      throw new BadRequestException(
-        'Use a password of at most 72 UTF-8 bytes.',
-      );
+    if (!RECOVERY_PASSWORD_PATTERN.test(password))
+      throw new BadRequestException(RECOVERY_PASSWORD_MESSAGE);
     const snapshot = await this.lookup(caseId);
     const outcome = await this.prisma
       .$transaction(async (tx) => {
