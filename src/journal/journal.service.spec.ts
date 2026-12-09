@@ -181,7 +181,7 @@ describe('JournalService', () => {
       expect(prisma.trade.update).not.toHaveBeenCalled();
     });
 
-    it.each([undefined, 'Linked review'])(
+    it.each([undefined, '', 'Linked review'])(
       'updates the linked journal without writing the trade (title: %s)',
       async (title) => {
         prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: 'trade-1' });
