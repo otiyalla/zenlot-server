@@ -313,27 +313,21 @@ export class UserService {
   ) {
     if (typeof data.email !== 'string') return tx.user.update({ where, data });
 
-    // Use the same user-first lock order as link issuance and redemption.
+    const suppliedEmail = data.email;
     const [existing] = await tx.$queryRaw<{ email: string }[]>`
       SELECT "email" FROM "user" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
     if (!existing) throw new NotFoundException('User not found');
-    const nextEmail = normalizeEmail(data.email);
-    const emailChanged = normalizeEmail(existing.email) !== nextEmail;
-    if (emailChanged) await this.assertEmailAvailable(tx, id, nextEmail);
-
-    const updated = await tx.user.update({
-      where,
-      // Do not rewrite a legacy mixed-case address for a casing-only edit.
-      data: { ...data, email: emailChanged ? nextEmail : existing.email },
-    });
-    if (emailChanged) {
-      await tx.passwordResetToken.updateMany({
-        where: { userId: id, usedAt: null },
-        data: { usedAt: new Date() },
-      });
+    if (normalizeEmail(existing.email) !== normalizeEmail(suppliedEmail)) {
+      throw new BadRequestException(
+        'Email changes require verification. Use the Change email flow.',
+      );
     }
-    return updated;
+    // Old mobile builds include the existing email with unrelated profile edits.
+    // Accept that no-op without writing it, even for legacy mixed-case addresses.
+    const nonEmailData = { ...data };
+    delete nonEmailData.email;
+    return tx.user.update({ where, data: nonEmailData });
   }
 
   private async updateWithTimezoneReminderRebase(
@@ -452,7 +446,7 @@ export class UserService {
       allowedData.togglePipValue = dto.togglePipValue;
 
     const updatedFields = Object.entries(allowedData)
-      .filter(([, value]) => value !== undefined)
+      .filter(([key, value]) => key !== 'email' && value !== undefined)
       .map(([key]) => key);
     const data: Prisma.userUpdateInput = {
       ...allowedData,
@@ -467,18 +461,15 @@ export class UserService {
             )
           : await this.prisma.user.update({ where: { id }, data });
 
-    // Log user update
+    // The legacy email field is accepted only as a no-op, not an edit.
+    const auditedData = { ...data };
+    delete auditedData.email;
     await this.auditService.log({
       userId: id,
       action: 'USER_UPDATED',
       resource: 'user',
       resourceId: id,
-      changes: {
-        updated: {
-          ...data,
-          ...(dto.email !== undefined && { email: update.email }),
-        },
-      },
+      changes: { updated: auditedData },
       ipAddress,
       userAgent,
     });

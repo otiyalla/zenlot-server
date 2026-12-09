@@ -49,5 +49,11 @@ export class RefreshTokenCleanupProcessor
         where: { expiresAt: { lt: now } },
       });
     this.logger.log(`Purged ${resetCount} expired password reset links`);
+    await this.prisma.accountEmailChange.deleteMany({
+      where: { expiresAt: { lt: now } },
+    });
+    await this.prisma.accountEmailChangeRate.deleteMany({
+      where: { expiresAt: { lt: now } },
+    });
   }
 }

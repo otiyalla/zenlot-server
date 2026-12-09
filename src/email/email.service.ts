@@ -12,6 +12,11 @@ import {
   buildPasswordResetTemplate,
   buildWelcomeTemplate,
 } from './templates';
+import {
+  buildEmailChangeCode,
+  buildEmailChangedNotice,
+  EmailChangeDetails,
+} from './templates/email-change.template';
 import { escapeHtml, toHtmlName } from './templates/name.util';
 
 // App route (expo-router) that redeems a password-reset token.
@@ -377,6 +382,43 @@ export class EmailService {
       Sentry.captureException(error, {
         extra: { context: 'sendPasswordResetLinkEmail' },
       });
+      return false;
+    }
+  }
+
+  async sendEmailChangeCode(
+    to: string,
+    code: string,
+    language: string,
+    expiresInMinutes: number,
+  ): Promise<boolean> {
+    return this.deliverEmailChange(
+      to,
+      buildEmailChangeCode(code, language, expiresInMinutes),
+    );
+  }
+
+  async sendEmailChangedNotice(
+    to: string,
+    detail: EmailChangeDetails,
+    language: string,
+  ): Promise<boolean> {
+    return this.deliverEmailChange(
+      to,
+      buildEmailChangedNotice(detail, language, this.getSupportEmail()),
+    );
+  }
+
+  private async deliverEmailChange(
+    to: string,
+    template: { subject: string; html: string },
+  ): Promise<boolean> {
+    try {
+      await this.transport.send({ from: this.getFromEmail(), to, ...template });
+      return true;
+    } catch {
+      // Provider errors may contain recipient data, headers, or the message.
+      this.logger.warn('Email-change message was not accepted for delivery');
       return false;
     }
   }
