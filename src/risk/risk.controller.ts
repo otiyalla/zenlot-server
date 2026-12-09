@@ -71,10 +71,7 @@ export class RiskController {
     description: 'Risk profile fetched successfully.',
   })
   getProfile(@Request() req: AuthenticatedRequest) {
-    return this.riskProfileService.getProfile(
-      req.user.id,
-      req.user.accountCurrency,
-    );
+    return this.riskProfileService.getProfile(req.user.id);
   }
 
   @Put('profile')
@@ -100,7 +97,10 @@ export class RiskController {
   @ApiOperation({ summary: 'Get the open-trade portfolio exposure snapshot' })
   @ApiResponse({ status: 200, description: 'Portfolio snapshot fetched.' })
   getPortfolio(@Request() req: AuthenticatedRequest) {
-    return this.portfolioService.getSnapshot(req.user.id);
+    return this.portfolioService.getSnapshot(
+      req.user.id,
+      req.user.accountCurrency,
+    );
   }
 
   @Get('drawdown')

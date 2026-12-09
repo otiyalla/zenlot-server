@@ -50,6 +50,7 @@ function makeService(opts: {
   calculateActiveTrade?: jest.Mock;
   validateActiveTradeGeometry?: jest.Mock;
   tradeCreate?: jest.Mock;
+  lockedCurrency?: string;
   govCreate?: jest.Mock;
   queueAdd?: jest.Mock;
   findUnique?: jest.Mock;
@@ -99,6 +100,9 @@ function makeService(opts: {
     opts.profileFindUnique ?? jest.fn().mockResolvedValue({ userId: 'u1' });
 
   const tx = {
+    $queryRaw: jest
+      .fn()
+      .mockResolvedValue([{ accountCurrency: opts.lockedCurrency ?? 'USD' }]),
     trade: {
       create: tradeCreate,
       update: txUpdate,
@@ -237,6 +241,22 @@ const dataOf = (mock: jest.Mock, call = 0): Record<string, unknown> => {
 };
 
 describe('TradeLogService.logTrade', () => {
+  it('does not persist a trade if the account currency changed after sizing', async () => {
+    const tradeCreate = jest.fn();
+    const govCreate = jest.fn();
+    const { service } = makeService({
+      lockedCurrency: 'EUR',
+      tradeCreate,
+      govCreate,
+    });
+
+    await expect(service.logTrade('u1', 'USD', setup)).rejects.toMatchObject({
+      response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+    });
+    expect(tradeCreate).not.toHaveBeenCalled();
+    expect(govCreate).not.toHaveBeenCalled();
+  });
+
   it('persists the trade, writes a governance log, and enqueues coaching', async () => {
     const { service, tradeCreate, govCreate, queueAdd } = makeService({});
     const result = await service.logTrade('u1', 'USD', setup);
@@ -704,7 +724,7 @@ describe('TradeLogService.settleManualClose', () => {
     );
 
     expect(resolveExchangeRate).toHaveBeenCalledWith('EURUSD', 'USD');
-    expect(getProfile).toHaveBeenCalledWith('u1', 'USD');
+    expect(getProfile).toHaveBeenCalledWith('u1');
   });
 });
 
@@ -791,7 +811,7 @@ describe('TradeLogService.settleManualClose', () => {
     );
 
     expect(resolveExchangeRate).toHaveBeenCalledWith('EURUSD', 'USD');
-    expect(getProfile).toHaveBeenCalledWith('u1', 'USD');
+    expect(getProfile).toHaveBeenCalledWith('u1');
   });
 
   it('settles a close with an edited breakeven stop and leaves R-multiple null', async () => {

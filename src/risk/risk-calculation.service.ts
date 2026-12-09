@@ -18,6 +18,7 @@ import {
   toRiskCalculationView,
 } from './risk.mapper';
 import { CalculateRiskDto } from './dto/calculate-risk.dto';
+import { assertAccountCurrencyMatches } from './account-currency-integrity';
 
 export interface CalculateRiskResult {
   calculation: RiskCalculationView;
@@ -51,7 +52,10 @@ export class RiskCalculationService {
       dto,
       'prospective',
     );
-    const portfolio = await this.portfolioService.getSnapshot(userId);
+    const portfolio = await this.portfolioService.getSnapshot(
+      userId,
+      accountCurrency,
+    );
     const drawdown = await this.drawdownService.getState(userId);
     const governance = evaluateGovernance(
       calculation,
@@ -101,10 +105,10 @@ export class RiskCalculationService {
     dto: CalculateRiskDto,
     context: 'prospective' | 'active',
   ) {
-    const profile = await this.riskProfileService.getProfile(
-      userId,
-      accountCurrency,
-    );
+    const profile = await this.riskProfileService.getProfile(userId);
+    if (context === 'prospective') {
+      assertAccountCurrencyMatches(profile.accountCurrency, accountCurrency);
+    }
     if (!(profile.accountBalance > 0)) {
       throw new BadRequestException(
         'Set your account balance in your risk profile before calculating position size.',

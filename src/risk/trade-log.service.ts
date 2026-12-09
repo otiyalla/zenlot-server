@@ -28,6 +28,10 @@ import { EvaluationService } from '../evaluation/evaluation.service';
 import { PostTradeGradingService } from '../evaluation/post-trade-grading.service';
 import { StopAdjustment } from '../evaluation/engine';
 import { QuoteGateway } from '../quote/quote.gateway';
+import {
+  assertAccountCurrencyMatches,
+  lockAccountCurrency,
+} from './account-currency-integrity';
 
 /**
  * Trade statuses whose close settled realized PnL onto the account balance +
@@ -101,10 +105,7 @@ export class TradeLogService {
 
     let overridden = false;
     if (governance.overallStatus === 'blocked') {
-      const profile = await this.riskProfileService.getProfile(
-        userId,
-        accountCurrency,
-      );
+      const profile = await this.riskProfileService.getProfile(userId);
       const acknowledgedRules = dto.acknowledgedRules ?? [];
       // In 'detailed' mode the user must tick every blocking rule; in 'simple'
       // mode a single confirmation covers them all.
@@ -141,6 +142,8 @@ export class TradeLogService {
     // governance persistence fails, and prevents retries from duplicating the
     // journal entry without its audit trail.
     const { created, log } = await this.prisma.$transaction(async (tx) => {
+      const current = await lockAccountCurrency(tx, userId);
+      assertAccountCurrencyMatches(current.accountCurrency, accountCurrency);
       const created = await tx.trade.create({
         data: {
           userId,
@@ -312,7 +315,7 @@ export class TradeLogService {
     const status = pnl >= 0 ? 'closed_in_profit' : 'closed_in_loss';
 
     // Ensure a risk profile row exists so the balance increment below succeeds.
-    await this.riskProfileService.getProfile(userId, existing.accountCurrency);
+    await this.riskProfileService.getProfile(userId);
 
     const { updated, before, after } = await this.prisma.$transaction(
       async (tx) => {
@@ -575,7 +578,7 @@ export class TradeLogService {
         : null;
 
     // Ensure a risk profile row exists so the balance increment below succeeds.
-    await this.riskProfileService.getProfile(userId, accountCurrency);
+    await this.riskProfileService.getProfile(userId);
 
     const { updated, before, after } = await this.prisma.$transaction(
       async (tx) => {
