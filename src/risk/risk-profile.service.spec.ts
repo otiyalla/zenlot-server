@@ -156,6 +156,56 @@ describe('RiskProfileService', () => {
       expect(auditLog).not.toHaveBeenCalled();
     });
 
+    it('rejects an old-currency balance draft even if the request authenticated after the switch', async () => {
+      queryRaw.mockResolvedValueOnce([{ accountCurrency: 'EUR' }]);
+      const error = await service
+        .updateProfile(
+          USER_ID,
+          { accountBalance: 10000, expectedAccountCurrency: 'USD' },
+          'EUR',
+        )
+        .catch((error: unknown) => error);
+
+      expect(error).toMatchObject({
+        status: 409,
+        response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+      });
+      expect(upsert).not.toHaveBeenCalled();
+      expect(setManualBalance).not.toHaveBeenCalled();
+      expect(auditLog).not.toHaveBeenCalled();
+    });
+
+    it('accepts zero in the matching currency without persisting or auditing the precondition', async () => {
+      await service.updateProfile(
+        USER_ID,
+        { accountBalance: 0, expectedAccountCurrency: 'usd' },
+        CURRENCY,
+      );
+
+      expect(firstUpsertArg().update).toMatchObject({ accountBalance: 0 });
+      expect(firstUpsertArg().update).not.toHaveProperty(
+        'expectedAccountCurrency',
+      );
+      const [auditEntry] = auditLog.mock.calls[0] as [unknown];
+      expect(auditEntry).toMatchObject({
+        changes: { updated: { accountBalance: 0 } },
+      });
+      expect(auditEntry).not.toHaveProperty(
+        'changes.updated.expectedAccountCurrency',
+      );
+    });
+
+    it('does not require a balance precondition for governance-only edits', async () => {
+      await service.updateProfile(
+        USER_ID,
+        { maxRiskPerTradePct: 2, expectedAccountCurrency: 'EUR' },
+        CURRENCY,
+      );
+
+      expect(queryRaw).not.toHaveBeenCalled();
+      expect(firstUpsertArg().update).toEqual({ maxRiskPerTradePct: 2 });
+    });
+
     it('stamps a manual reconciliation when accountBalance is set', async () => {
       await service.updateProfile(USER_ID, { accountBalance: 10000 }, CURRENCY);
 

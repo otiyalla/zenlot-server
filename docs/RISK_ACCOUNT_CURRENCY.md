@@ -9,7 +9,12 @@ continues to work. A blocked change returns HTTP 409 with
 
 Balance and trade writes share a per-user transaction lock with the currency
 edit. A write that sees the account currency change after the request started
-returns 409 `ACCOUNT_CURRENCY_CHANGED`; refresh before retrying.
+returns 409 `ACCOUNT_CURRENCY_CHANGED`; refresh before retrying. Clients should
+send `expectedAccountCurrency` with `accountBalance`, using the currency from
+the risk profile when the balance draft was entered. This prevents stale forms
+from writing a balance after the user switched currency on another device.
+The field is optional for older clients, which retain only the request-time
+currency check.
 
 Older accounts can already have open exposure recorded under a different
 denomination. Rather than reporting a mixed amount as one currency, the

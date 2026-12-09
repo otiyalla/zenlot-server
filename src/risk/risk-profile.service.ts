@@ -96,6 +96,7 @@ export class RiskProfileService {
     ipAddress?: string,
     userAgent?: string,
   ): Promise<RiskProfileResponse> {
+    const { expectedAccountCurrency, ...updatedFields } = dto;
     const data: RiskProfileScalarPatch = {};
 
     if (dto.maxRiskPerTradePct !== undefined)
@@ -139,6 +140,14 @@ export class RiskProfileService {
       if (balanceChanged) {
         const current = await lockAccountCurrency(tx, userId);
         assertAccountCurrencyMatches(current.accountCurrency, accountCurrency);
+        // The current request may have authenticated after a currency change
+        // even though the user's balance draft was entered before it.
+        if (expectedAccountCurrency !== undefined) {
+          assertAccountCurrencyMatches(
+            current.accountCurrency,
+            expectedAccountCurrency,
+          );
+        }
       }
       const updated = await tx.riskProfile.upsert({
         where: { userId },
@@ -169,7 +178,7 @@ export class RiskProfileService {
         action: 'RISK_PROFILE_UPDATED',
         resource: 'riskProfile',
         resourceId: userId,
-        changes: { updated: dto },
+        changes: { updated: updatedFields },
         ipAddress,
         userAgent,
       });
