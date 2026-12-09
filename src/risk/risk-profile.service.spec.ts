@@ -9,6 +9,7 @@ const CURRENCY = 'USD';
 
 // A representative stored row (Prisma defaults applied).
 const storedRow = {
+  user: { accountCurrency: CURRENCY },
   userId: USER_ID,
   maxRiskPerTradePct: 1,
   maxPortfolioExposurePct: 3,
@@ -37,6 +38,7 @@ describe('RiskProfileService', () => {
   let setManualBalance: jest.Mock;
   let reconcileBreachFlags: jest.Mock;
   let transaction: jest.Mock;
+  let queryRaw: jest.Mock;
 
   const firstUpsertArg = (): UpsertArg => {
     const calls = upsert.mock.calls as unknown as [UpsertArg][];
@@ -51,7 +53,8 @@ describe('RiskProfileService', () => {
 
     // The tx client the service operates on; getProfile uses the bare prisma
     // client, updateProfile runs inside $transaction with this same shape.
-    const tx = { riskProfile: { upsert } };
+    queryRaw = jest.fn().mockResolvedValue([{ accountCurrency: CURRENCY }]);
+    const tx = { riskProfile: { upsert }, $queryRaw: queryRaw };
     transaction = jest.fn((cb: (client: typeof tx) => unknown) => cb(tx));
 
     const module: TestingModule = await Test.createTestingModule({
@@ -78,12 +81,13 @@ describe('RiskProfileService', () => {
 
   describe('getProfile', () => {
     it('lazily creates a default profile and echoes the account currency', async () => {
-      const result = await service.getProfile(USER_ID, CURRENCY);
+      const result = await service.getProfile(USER_ID);
 
       expect(upsert).toHaveBeenCalledWith({
         where: { userId: USER_ID },
         update: {},
         create: { userId: USER_ID },
+        include: { user: { select: { accountCurrency: true } } },
       });
       // Spec conservative defaults surface through.
       expect(result).toMatchObject({
@@ -140,6 +144,18 @@ describe('RiskProfileService', () => {
       expect(txClient.riskProfile.upsert).toBe(upsert);
     });
 
+    it('does not record a balance submitted under a stale currency', async () => {
+      queryRaw.mockResolvedValueOnce([{ accountCurrency: 'EUR' }]);
+      await expect(
+        service.updateProfile(USER_ID, { accountBalance: 10000 }, CURRENCY),
+      ).rejects.toMatchObject({
+        response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+      });
+      expect(upsert).not.toHaveBeenCalled();
+      expect(setManualBalance).not.toHaveBeenCalled();
+      expect(auditLog).not.toHaveBeenCalled();
+    });
+
     it('stamps a manual reconciliation when accountBalance is set', async () => {
       await service.updateProfile(USER_ID, { accountBalance: 10000 }, CURRENCY);
 
@@ -193,7 +209,7 @@ describe('RiskProfileService', () => {
         ),
         findUnique: jest.fn(),
       };
-      const tx = { riskProfile, drawdownState };
+      const tx = { riskProfile, drawdownState, $queryRaw: queryRaw };
       const prisma = {
         $transaction: jest.fn((callback: (client: typeof tx) => unknown) =>
           callback(tx),

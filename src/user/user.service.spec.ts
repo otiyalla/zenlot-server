@@ -680,6 +680,84 @@ describe('UserService', () => {
     });
   });
 
+  const currencyUpdateDb = () =>
+    prisma as {
+      $queryRaw: jest.Mock<Promise<unknown[]>>;
+      $transaction: jest.Mock;
+      user: {
+        findUniqueOrThrow: jest.Mock;
+        update: jest.Mock<Promise<unknown>, [unknown]>;
+      };
+    };
+
+  it.each([undefined, 'America/Toronto'])(
+    'blocks changing the denomination of an established risk account (%s)',
+    async (timezone) => {
+      const db = currencyUpdateDb();
+      db.user.findUniqueOrThrow.mockResolvedValue({ timezone: 'UTC' });
+      db.$queryRaw
+        .mockResolvedValueOnce([{ accountCurrency: 'usd' }])
+        .mockResolvedValueOnce([{ hasHistory: true }]);
+
+      await expect(
+        service.update('user-1', {
+          accountCurrency: 'eur',
+          timezone,
+        } as UpdateUserDto),
+      ).rejects.toMatchObject({
+        response: { code: 'ACCOUNT_CURRENCY_LOCKED' },
+      });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(db.user.update).not.toHaveBeenCalled();
+      expect((audit as { log: jest.Mock }).log).not.toHaveBeenCalled();
+      expect(
+        (userGateway as { emitUserUpdate: jest.Mock }).emitUserUpdate,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it('lets a user with no monetary history choose a new currency', async () => {
+    const db = currencyUpdateDb();
+    db.$queryRaw
+      .mockResolvedValueOnce([{ accountCurrency: 'usd' }])
+      .mockResolvedValueOnce([{ hasHistory: false }]);
+    db.user.update.mockResolvedValue({
+      id: 'user-1',
+      accountCurrency: 'eur',
+    });
+
+    await expect(
+      service.update('user-1', { accountCurrency: 'eur' } as UpdateUserDto),
+    ).resolves.toMatchObject({ accountCurrency: 'eur' });
+
+    expect(db.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(db.user.update.mock.calls[0][0]).toMatchObject({
+      data: { accountCurrency: 'eur' },
+    });
+  });
+
+  it('does not reject ordinary profile edits carrying the same currency with different casing', async () => {
+    const db = currencyUpdateDb();
+    db.$queryRaw.mockResolvedValueOnce([{ accountCurrency: 'usd' }]);
+    db.user.update.mockResolvedValue({
+      id: 'user-1',
+      accountCurrency: 'usd',
+    });
+
+    await expect(
+      service.update('user-1', {
+        fname: 'Jane',
+        accountCurrency: 'USD',
+      } as UpdateUserDto),
+    ).resolves.toMatchObject({ accountCurrency: 'usd' });
+
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(db.user.update.mock.calls[0][0]).toMatchObject({
+      data: { fname: 'Jane', accountCurrency: 'usd' },
+    });
+  });
+
   it.each([undefined, 'America/Toronto'])(
     'spends outstanding reset links in the same transaction as a recovery address change (%s)',
     async (timezone) => {

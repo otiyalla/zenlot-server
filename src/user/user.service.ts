@@ -21,6 +21,11 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 import { isJournalReminderClaimActive } from '../notifications/journal-reminder-lease';
 import { localDateHour } from '../notifications/journal-reminder.service';
+import {
+  assertNoMonetaryHistory,
+  canonicalAccountCurrency,
+  lockAccountCurrency,
+} from '../risk/account-currency-integrity';
 
 // Emails are case-insensitive identifiers. New and updated addresses are
 // stored in this canonical form so lookups stay on the unique index.
@@ -311,6 +316,18 @@ export class UserService {
     where: Prisma.userWhereUniqueInput,
     data: Prisma.userUpdateInput,
   ) {
+    if (typeof data.accountCurrency === 'string') {
+      const current = await lockAccountCurrency(tx, id);
+      if (
+        canonicalAccountCurrency(data.accountCurrency) ===
+        canonicalAccountCurrency(current.accountCurrency)
+      ) {
+        // Never treat a case-only edit as a denomination change.
+        data = { ...data, accountCurrency: current.accountCurrency };
+      } else {
+        await assertNoMonetaryHistory(tx, id);
+      }
+    }
     if (typeof data.email !== 'string') return tx.user.update({ where, data });
 
     // Use the same user-first lock order as link issuance and redemption.
@@ -461,7 +478,7 @@ export class UserService {
     const update =
       dto.timezone !== undefined
         ? await this.updateWithTimezoneReminderRebase(id, dto.timezone, data)
-        : dto.email !== undefined
+        : dto.email !== undefined || dto.accountCurrency !== undefined
           ? await this.prisma.$transaction((tx) =>
               this.updateProfileInTransaction(tx, id, { id }, data),
             )
