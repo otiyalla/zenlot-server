@@ -60,6 +60,9 @@ every `role = 'admin'` to `trader`. Deploy in this order:
    trusted accounts in the API environment. Leave it unset until the role reset
    and verification are complete. A stored `admin` role is necessary but
    insufficient: both routes also require the caller's ID on this list.
+   The same rule applies to legacy user listing and cross-account profile,
+   deletion, and journal operations. Users can still manage their own
+   account and view their own journals without an allowlist entry.
 
 ## Finding the users to delete
 
