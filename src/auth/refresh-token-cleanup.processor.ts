@@ -61,5 +61,11 @@ export class RefreshTokenCleanupProcessor
     await this.prisma.accountEmailChangeRate.deleteMany({
       where: { expiresAt: { lt: now } },
     });
+    await this.prisma.currentEmailVerification.deleteMany({
+      where: {
+        windowExpiresAt: { lt: now },
+        OR: [{ codeExpiresAt: null }, { codeExpiresAt: { lt: now } }],
+      },
+    });
   }
 }

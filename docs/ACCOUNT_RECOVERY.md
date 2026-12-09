@@ -5,11 +5,14 @@ code who cannot sign in. It does not let an operator directly edit a login.
 
 ## Enrollment
 
-A trader must already have a verified email in Zenlot. Signup stores an
-unverified address; this rollout does not add ordinary signup verification.
-A signed-in user whose existing address is not verified cannot enroll unless
-they complete the separate verified sign-in email change (#66). Operators
-must not set the verification flag or weaken this requirement manually.
+Enrollment requires a verified current sign-in address. A signed-in trader
+whose inbox is not verified first requests a code using their current
+password, then confirms the six-digit code sent to the stored address.
+This does not change their email, password or session and does not add
+verification to signup. If the trader cannot access that inbox, current
+inbox verification cannot be used to enroll. The code expires in 10
+minutes, is limited to five guesses, and cannot be requested again while
+an unexpired code is pending.
 
 A candidate recovery code lasts 15 minutes. It does not replace the saved
 code or cancel a case until the user explicitly confirms saving it and

@@ -187,6 +187,7 @@ model user {
   emailVerified                Boolean                 @default(false)
   emailVerificationToken       String?
   emailVerificationTokenExpiry DateTime?
+  currentEmailVerification     CurrentEmailVerification?
   pushTokens                   pushToken[]
   notificationPreference       notificationPreference?
   tradingPlans                 tradingPlan[]
@@ -610,4 +611,21 @@ model AccountRecoveryCodeCandidate {
   expiresAt   DateTime
 
   @@index([expiresAt])
+}
+
+/// Rate window and pending current-inbox proof; a password or code is never stored.
+model CurrentEmailVerification {
+  userId          String    @id
+  user            user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestCount    Int
+  windowExpiresAt DateTime
+  email           String?   @db.VarChar(256)
+  authVersion     Int?
+  codeDigest      String?   @db.VarChar(64)
+  issuedAt        DateTime?
+  codeExpiresAt   DateTime?
+  deliveredAt     DateTime?
+  attempts        Int       @default(0)
+
+  @@index([windowExpiresAt])
 }

@@ -12,6 +12,7 @@ describe('RefreshTokenCleanupProcessor', () => {
       accountRecoveryCodeCandidate: { deleteMany: jest.fn() },
       accountRecoveryCase: { deleteMany: jest.fn() },
       accountEmailChangeRate: { deleteMany: jest.fn() },
+      currentEmailVerification: { deleteMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 4 }) },
       passwordResetToken: {
         deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
@@ -80,6 +81,15 @@ describe('RefreshTokenCleanupProcessor', () => {
     });
     expect(prisma.accountEmailChangeRate.deleteMany).toHaveBeenCalledWith({
       where,
+    });
+    expect(prisma.currentEmailVerification.deleteMany).toHaveBeenCalledWith({
+      where: {
+        windowExpiresAt: { lt: where.expiresAt.lt },
+        OR: [
+          { codeExpiresAt: null },
+          { codeExpiresAt: { lt: where.expiresAt.lt } },
+        ],
+      },
     });
   });
 });
