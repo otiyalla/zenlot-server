@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
+import { providerError, providerResponseError } from '../provider-error';
 import {
   Currencies,
   FxMarketQuote,
@@ -18,7 +19,6 @@ type ParsedCurrencies = {
 
 type MarketFxErrorResponse = {
   code?: number;
-  message?: string;
   status?: string;
 };
 
@@ -119,8 +119,9 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
 
     const payload = data as MarketFxErrorResponse;
     if (payload.status === 'error' || payload.code !== undefined) {
-      throw new Error(
-        payload.message ?? `Market FX request failed for ${symbol}`,
+      throw providerResponseError(
+        'Twelve Data rejected the request',
+        payload.code,
       );
     }
   }
@@ -186,12 +187,14 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     } catch (error) {
       this.recordFailure(error);
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        this.logger.error(
-          `Market FX returned 401 for ${symbol}. Verify TWELVEDATA_API_KEY.`,
-        );
+        this.logger.error(`Market FX returned 401. Verify TWELVEDATA_API_KEY.`);
       }
-      this.logger.error(`Failed to fetch fx rate for ${symbol}`, error);
-      throw error;
+      const failure = providerError(
+        'Twelve Data FX rate request failed',
+        error,
+      );
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 
@@ -243,15 +246,14 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     } catch (error) {
       this.recordFailure(error);
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        this.logger.error(
-          `Market FX returned 401 for ${pairSymbol}. Verify TWELVEDATA_API_KEY.`,
-        );
+        this.logger.error(`Market FX returned 401. Verify TWELVEDATA_API_KEY.`);
       }
-      this.logger.error(
-        `Failed to fetch market quote for ${pairSymbol}`,
+      const failure = providerError(
+        'Twelve Data market quote request failed',
         error,
       );
-      throw error;
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 }

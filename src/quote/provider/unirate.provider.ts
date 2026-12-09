@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Currencies, FxQuote } from '../interface/quote.interface';
 import axios, { AxiosInstance } from 'axios';
+import { providerError } from '../provider-error';
 
 type UniRateConvertResponse = {
   result: number | string;
@@ -87,8 +88,9 @@ export class UniRateClient implements FxQuote {
 
       return { price };
     } catch (error) {
-      this.logger.error(`Failed to fetch fx rate for ${base}/${quote}`, error);
-      throw error;
+      const failure = providerError('UniRate FX rate request failed', error);
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 }

@@ -1,6 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 const Sentry = require('@sentry/nestjs');
 const { nodeProfilingIntegration } = require('@sentry/profiling-node');
+const {
+  hasProviderKeyInUrl,
+  isTradeDateRangeUrl,
+  isSensitiveAuthRequestUrl,
+  redactSensitiveRequestData,
+} = require('./telemetry/request-privacy');
 
 function parseBoolean(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -33,7 +39,12 @@ const sendDefaultPii = parseBoolean(process.env.SENTRY_PII, !isProd);
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
   integrations: [
-    // Add our Profiling integration
+    // Preserve other HTTP tracing without recording provider credentials or private history filters.
+    Sentry.httpIntegration({
+      ignoreOutgoingRequests: hasProviderKeyInUrl,
+      ignoreIncomingRequests: isTradeDateRangeUrl,
+      ignoreIncomingRequestBody: isSensitiveAuthRequestUrl,
+    }),
     Sentry.consoleLoggingIntegration({ levels: ['log', 'warn', 'error'] }),
     nodeProfilingIntegration(),
   ],
@@ -47,4 +58,6 @@ Sentry.init({
   profilesSampleRate,
   sendDefaultPii,
   enableLogs: true,
+  beforeSend: redactSensitiveRequestData,
+  beforeSendTransaction: redactSensitiveRequestData,
 });

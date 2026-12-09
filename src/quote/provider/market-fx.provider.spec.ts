@@ -63,14 +63,40 @@ describe('MarketFxClient', () => {
       expect(providerBudget.recordSuccess).toHaveBeenCalledWith('twelvedata');
     });
 
+    it('records rate limiting and throws a safe error without Axios metadata', async () => {
+      const upstream = Object.assign(new Error('upstream failure'), {
+        isAxiosError: true,
+        response: { status: 429 },
+        config: { params: { apikey: 'fake-sentinel-provider-api-key' } },
+      });
+      mockRequest.mockRejectedValueOnce(upstream);
+
+      const failure = client
+        .fxRate({ base: 'GBP', quote: 'USD' })
+        .catch((error: unknown) => error);
+      await expect(failure).resolves.toHaveProperty(
+        'message',
+        'Twelve Data FX rate request failed (HTTP 429)',
+      );
+      await expect(failure).resolves.not.toHaveProperty('config');
+      expect(providerBudget.recordFailure).toHaveBeenCalledWith(
+        'twelvedata',
+        true,
+      );
+    });
+
     it('throws when API returns error payload', async () => {
       mockRequest.mockResolvedValue({
-        data: { status: 'error', code: 401, message: 'Invalid apikey' },
+        data: {
+          status: 'error',
+          code: 401,
+          message: 'Invalid fake-sentinel-provider-api-key',
+        },
       });
 
       await expect(
         client.fxRate({ base: 'GBP', quote: 'USD' }),
-      ).rejects.toThrow('Invalid apikey');
+      ).rejects.toThrow('Twelve Data rejected the request (provider code 401)');
       expect(providerBudget.recordFailure).toHaveBeenCalledWith(
         'twelvedata',
         false,
