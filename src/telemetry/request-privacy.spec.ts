@@ -2,6 +2,7 @@ import type { ErrorEvent, init } from '@sentry/nestjs';
 import {
   hasProviderKeyInUrl,
   isTradeDateRangeUrl,
+  isSensitiveAuthRequestUrl,
   redactSensitiveRequestData,
 } from './request-privacy';
 
@@ -139,5 +140,56 @@ describe('Sentry custom auth header privacy', () => {
         headers: { accessTokenHint: 'safe' },
       },
     });
+  });
+});
+
+describe('Sentry credential-bearing auth body privacy', () => {
+  it.each([
+    '/auth/email-change/request',
+    '/auth/email-change/confirm',
+    '/auth/email-verification/request',
+    '/auth/email-verification/confirm',
+    '/auth/account-recovery/request',
+    '/auth/account-recovery/confirm',
+    '/auth/%65mail-change/confirm/',
+  ])('blocks capture and drops injected request data on %s', (route) => {
+    const url = `https://api.example.invalid${route}`;
+    const original: ErrorEvent = {
+      type: undefined,
+      message: 'Auth request failed',
+      request: {
+        url,
+        method: 'POST',
+        headers: { AccessToken: 'fake-access-token' },
+        data: {
+          password: 'fake-password',
+          code: 'fake-code',
+          email: 'test@example.invalid',
+        },
+      },
+    };
+    expect(isSensitiveAuthRequestUrl(route)).toBe(true);
+    expect(redactSensitiveRequestData(original)).toEqual({
+      type: undefined,
+      message: 'Auth request failed',
+      request: { url, method: 'POST', headers: {} },
+    });
+    expect(original.request?.data).toHaveProperty('password', 'fake-password');
+  });
+
+  it.each([
+    '/auth/account-recovery-guide',
+    '/auth/email-verification-hint',
+    '/logs',
+  ])('preserves unrelated request bodies on %s', (route) => {
+    const event: TransactionEvent = {
+      type: 'transaction',
+      request: {
+        url: `https://api.example.invalid${route}`,
+        data: { check: 'safe' },
+      },
+    };
+    expect(isSensitiveAuthRequestUrl(route)).toBe(false);
+    expect(redactSensitiveRequestData(event)).toBe(event);
   });
 });

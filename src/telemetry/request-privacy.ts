@@ -31,6 +31,18 @@ export function isTradeDateRangeUrl(url: string): boolean {
   }
 }
 
+/** Auth routes whose bodies carry email addresses, passwords, or one-time tokens. */
+export function isSensitiveAuthRequestUrl(url: string): boolean {
+  try {
+    const path = decodeURIComponent(new URL(url, 'http://localhost').pathname);
+    return /^\/auth\/(?:email-change|email-verification|account-recovery)(?:\/|$)/.test(
+      path,
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Keep diagnostic context, but omit app credentials and private trade filters. */
 export function redactSensitiveRequestData<T extends Event>(event: T): T {
   const { request } = event;
@@ -76,7 +88,10 @@ export function redactSensitiveRequestData<T extends Event>(event: T): T {
     return redactedEvent;
   }
 
-  return headers === request.headers
-    ? event
-    : { ...event, request: { ...request, headers } };
+  const redactBody = url && isSensitiveAuthRequestUrl(url) && 'data' in request;
+  if (headers === request.headers && !redactBody) return event;
+  const redactedRequest = { ...request };
+  if (headers !== request.headers) redactedRequest.headers = headers;
+  if (redactBody) delete redactedRequest.data;
+  return { ...event, request: redactedRequest };
 }

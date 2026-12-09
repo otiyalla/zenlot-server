@@ -4,6 +4,7 @@ const { nodeProfilingIntegration } = require('@sentry/profiling-node');
 const {
   hasProviderKeyInUrl,
   isTradeDateRangeUrl,
+  isSensitiveAuthRequestUrl,
   redactSensitiveRequestData,
 } = require('./telemetry/request-privacy');
 
@@ -42,6 +43,7 @@ Sentry.init({
     Sentry.httpIntegration({
       ignoreOutgoingRequests: hasProviderKeyInUrl,
       ignoreIncomingRequests: isTradeDateRangeUrl,
+      ignoreIncomingRequestBody: isSensitiveAuthRequestUrl,
     }),
     Sentry.consoleLoggingIntegration({ levels: ['log', 'warn', 'error'] }),
     nodeProfilingIntegration(),
