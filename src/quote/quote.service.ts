@@ -2,7 +2,6 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import axios from 'axios';
 import { AvailableSymbols, fmpList } from './dto/quote-list.dto';
-import { Server } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
 import {
   Currencies,
@@ -55,8 +54,6 @@ export class QuoteService {
   // A provider outage may temporarily use a known-good rate, but never allow
   // that fallback to become an indefinitely refreshed value.
   private static readonly FX_RATE_MAX_STALE_MS = 60 * 60 * 1000; // 1 hour
-
-  server: Server;
 
   constructor(
     @Inject(FX_QUOTE) private readonly fxQuote: FxQuote,
@@ -159,12 +156,14 @@ export class QuoteService {
   }
 
   async refreshAvailableForex(): Promise<AvailableSymbols[]> {
+    const previous = this.availableForexCache;
+    const previousCachedAt = this.availableForexCachedAt;
     this.clearAvailableForexCache();
 
     try {
       return await this.getAvailableForex();
     } catch (error) {
-      if (!this.availableForexCache) {
+      if (!previous) {
         this.logger.error('Error fetching available forex', error);
         Sentry.captureException(error, {
           extra: { context: 'refreshAvailableForex' },
@@ -172,7 +171,13 @@ export class QuoteService {
         throw new Error('Failed to fetch available forex');
       }
 
-      return this.availableForexCache;
+      // The fetch runs with an empty cache, so a failure cannot see the list
+      // it just cleared. Put that list back and back off before the next try.
+      this.availableForexCache = previous;
+      this.availableForexCachedAt = previousCachedAt;
+      this.availableForexRetryAfter =
+        Date.now() + QuoteService.AVAILABLE_FOREX_RETRY_DELAY_MS;
+      return previous;
     }
   }
 
@@ -185,15 +190,24 @@ export class QuoteService {
     );
   }
 
-  async quote(symbol: string) {
-    try {
-      const data = await this.getAvailableForex();
-      return data;
-    } catch (error) {
+  /**
+   * Price for one six-letter pair (for example EURUSD). The symbol is required:
+   * this does not return the forex list. fxRate reports provider failures and
+   * rethrows them so a queue worker can retry.
+   */
+  async quote(symbol: string): Promise<{ price: number }> {
+    const normalized = symbol.trim().toUpperCase();
+    if (!/^[A-Z]{6}$/.test(normalized)) {
+      const error = new Error(`Invalid forex symbol: ${symbol}`);
       this.logger.error(`Error fetching price for ${symbol}`, error);
       Sentry.captureException(error, { extra: { symbol, context: 'quote' } });
-      throw error; // Re-throw to let Bull handle retries or failures
+      throw error;
     }
+
+    return this.fxRate({
+      base: normalized.slice(0, 3),
+      quote: normalized.slice(3),
+    });
   }
 
   async getMarketQuote(symbol: {
