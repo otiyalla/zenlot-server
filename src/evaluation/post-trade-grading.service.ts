@@ -440,7 +440,7 @@ export class PostTradeGradingService {
   ): TradeVerdictWithCoaching {
     return {
       tradeId,
-      rMultiple: tradeRow?.rMultiple ?? 0,
+      rMultiple: tradeRow?.rMultiple ?? null,
       verdict: row.verdict as TradeVerdict['verdict'],
       lucky: row.lucky,
       processScore: row.processScore,
@@ -458,7 +458,7 @@ export class PostTradeGradingService {
  */
 export interface TradeVerdictWithCoaching extends TradeVerdict {
   tradeId: string;
-  /** The trade's R-multiple result, read from the trade (not the verdict row). */
-  rMultiple: number;
+  /** The trade result, or null when the R-multiple was not recorded. */
+  rMultiple: number | null;
   aiCoaching: string | null;
 }
