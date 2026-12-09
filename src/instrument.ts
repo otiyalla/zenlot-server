@@ -4,7 +4,7 @@ const { nodeProfilingIntegration } = require('@sentry/profiling-node');
 const {
   hasProviderKeyInUrl,
   isTradeDateRangeUrl,
-  redactTradeDateRangeQuery,
+  redactSensitiveRequestData,
 } = require('./telemetry/request-privacy');
 
 function parseBoolean(value, fallback) {
@@ -56,6 +56,6 @@ Sentry.init({
   profilesSampleRate,
   sendDefaultPii,
   enableLogs: true,
-  beforeSend: redactTradeDateRangeQuery,
-  beforeSendTransaction: redactTradeDateRangeQuery,
+  beforeSend: redactSensitiveRequestData,
+  beforeSendTransaction: redactSensitiveRequestData,
 });

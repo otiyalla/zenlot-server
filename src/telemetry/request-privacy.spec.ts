@@ -1,8 +1,14 @@
+import type { ErrorEvent, init } from '@sentry/nestjs';
 import {
   hasProviderKeyInUrl,
   isTradeDateRangeUrl,
-  redactTradeDateRangeQuery,
+  redactSensitiveRequestData,
 } from './request-privacy';
+
+type SentryOptions = NonNullable<Parameters<typeof init>[0]>;
+type TransactionEvent = Parameters<
+  NonNullable<SentryOptions['beforeSendTransaction']>
+>[0];
 
 describe('Sentry outbound provider URL filter', () => {
   it.each(['apikey', 'api_key', 'API-Key', 'api%5Fkey'])(
@@ -34,7 +40,7 @@ describe('Sentry trade-history request privacy', () => {
       const query = 'userId=fake-user-id&symbol=EURUSD';
       expect(isTradeDateRangeUrl(route)).toBe(true);
       expect(
-        redactTradeDateRangeQuery({
+        redactSensitiveRequestData({
           message: 'Trade history failed',
           request: { url: `${url}?${query}`, query_string: query },
         }),
@@ -45,11 +51,93 @@ describe('Sentry trade-history request privacy', () => {
     },
   );
 
+  it('strips trade filters from event and envelope trace names without losing trace IDs', () => {
+    const route = '/trade/range';
+    const transaction = `GET ${route}?userId=fake-private-id`;
+    const dynamicSamplingContext = {
+      trace_id: 'test-trace',
+      public_key: 'test-public-key',
+      transaction,
+    };
+    const event: ErrorEvent = {
+      type: undefined,
+      transaction,
+      request: {
+        url: `https://api.example.invalid${route}?userId=fake-private-id`,
+      },
+      sdkProcessingMetadata: { dynamicSamplingContext },
+    };
+
+    const redacted = redactSensitiveRequestData(event);
+    expect(redacted.transaction).toBe(`GET ${route}`);
+    expect(redacted.sdkProcessingMetadata?.dynamicSamplingContext).toEqual({
+      trace_id: 'test-trace',
+      public_key: 'test-public-key',
+      transaction: `GET ${route}`,
+    });
+    expect(
+      event.sdkProcessingMetadata?.dynamicSamplingContext?.transaction,
+    ).toBe(transaction);
+  });
+
   it('leaves other transaction request context unchanged', () => {
     const event = {
       request: { url: 'https://api.example.invalid/health?check=true' },
     };
-    expect(redactTradeDateRangeQuery(event)).toBe(event);
+    expect(redactSensitiveRequestData(event)).toBe(event);
     expect(isTradeDateRangeUrl('/trade/range-preview')).toBe(false);
+  });
+});
+
+describe('Sentry custom auth header privacy', () => {
+  it.each(['accesstoken', 'AccessToken', 'ACCESSTOKEN', 'aCcEsStOkEn'])(
+    'removes %s while retaining route and ordinary headers on error events',
+    (header) => {
+      const url =
+        'https://api.example.invalid/trade/range?userId=fake-private-id';
+      const original: ErrorEvent = {
+        type: undefined,
+        message: 'Trade history failed',
+        request: {
+          url,
+          query_string: 'userId=fake-private-id',
+          headers: { [header]: 'fake-token', accept: 'application/json' },
+        },
+      };
+      const redacted: ErrorEvent = redactSensitiveRequestData(original);
+      expect(redacted).toEqual({
+        type: undefined,
+        message: 'Trade history failed',
+        request: {
+          url: 'https://api.example.invalid/trade/range',
+          headers: { accept: 'application/json' },
+        },
+      });
+      expect(original.request?.headers?.[header]).toBe('fake-token');
+      expect(original.request?.url).toBe(url);
+    },
+  );
+
+  it('also protects transaction events without removing unrelated queries or lookalike headers', () => {
+    const url = 'https://api.example.invalid/health?check=true';
+    const original: TransactionEvent = {
+      type: 'transaction',
+      transaction: 'GET /health',
+      request: {
+        url,
+        query_string: 'check=true',
+        headers: { AccessTOKEN: 'fake-token', accessTokenHint: 'safe' },
+      },
+    };
+    const redacted: TransactionEvent = redactSensitiveRequestData(original);
+    expect(redacted).toEqual({
+      type: 'transaction',
+      transaction: 'GET /health',
+      request: {
+        url,
+        query_string: 'check=true',
+        headers: { accessTokenHint: 'safe' },
+      },
+    });
   });
 });

@@ -31,11 +31,52 @@ export function isTradeDateRangeUrl(url: string): boolean {
   }
 }
 
-/** Keep the route and error, but never attach private history filters. */
-export function redactTradeDateRangeQuery<T extends Event>(event: T): T {
-  const url = event.request?.url;
-  if (!url || !isTradeDateRangeUrl(url)) return event;
-  const request = { ...event.request, url: url.split(/[?#]/, 1)[0] };
-  delete request.query_string;
-  return { ...event, request };
+/** Keep diagnostic context, but omit app credentials and private trade filters. */
+export function redactSensitiveRequestData<T extends Event>(event: T): T {
+  const { request } = event;
+  if (!request) return event;
+
+  // Sentry recognizes standard Authorization headers, but Zenlot's auth
+  // guard uses the custom accessToken header. Match every casing.
+  let headers = request.headers;
+  if (
+    headers &&
+    Object.keys(headers).some((name) => name.toLowerCase() === 'accesstoken')
+  ) {
+    headers = Object.fromEntries(
+      Object.entries(headers).filter(
+        ([name]) => name.toLowerCase() !== 'accesstoken',
+      ),
+    );
+  }
+
+  const url = request.url;
+  if (url && isTradeDateRangeUrl(url)) {
+    const redactedRequest = { ...request, url: url.split(/[?#]/, 1)[0] };
+    delete redactedRequest.query_string;
+    if (headers !== request.headers) redactedRequest.headers = headers;
+
+    // Fastify can use the raw URL as a fallback trace name, even when
+    // inbound tracing is suppressed. Sentry serializes this metadata in
+    // the envelope header, separately from the already-redacted request.
+    const redactedEvent = { ...event, request: redactedRequest };
+    if (event.transaction) {
+      redactedEvent.transaction = event.transaction.split(/[?#]/, 1)[0];
+    }
+    const trace = event.sdkProcessingMetadata?.dynamicSamplingContext;
+    if (trace?.transaction) {
+      redactedEvent.sdkProcessingMetadata = {
+        ...event.sdkProcessingMetadata,
+        dynamicSamplingContext: {
+          ...trace,
+          transaction: trace.transaction.split(/[?#]/, 1)[0],
+        },
+      };
+    }
+    return redactedEvent;
+  }
+
+  return headers === request.headers
+    ? event
+    : { ...event, request: { ...request, headers } };
 }
