@@ -1,3 +1,7 @@
+import {
+  notificationPreference,
+  Prisma,
+} from '../../prisma/generated/prisma/client';
 import { NotificationsService } from './notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ExpoPushService } from './expo-push.service';
@@ -50,6 +54,8 @@ function setup(opts: {
   );
   return {
     service,
+    findUser: prisma.user.findUnique as jest.Mock,
+    getOrCreate,
     send,
     getEnabledTokens,
     markUsed,
@@ -140,5 +146,43 @@ describe('NotificationsService dispatch', () => {
     expect(message.data.reportId).toBe('r1');
     // English label for early_exit appears in the body.
     expect(message.body).toContain('exiting winners early');
+  });
+});
+
+describe('NotificationsService preloaded recipient', () => {
+  const recipient = {
+    preference: {} as notificationPreference,
+    language: 'en',
+    timezone: 'UTC',
+  };
+
+  it('skips the user and preference lookups', async () => {
+    const { service, findUser, getOrCreate, send } = setup({ allowed: true });
+
+    await expect(service.notifyJournalReminder('u1', recipient)).resolves.toBe(
+      true,
+    );
+
+    expect(findUser).not.toHaveBeenCalled();
+    expect(getOrCreate).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the token lookup after a transient Accelerate error', async () => {
+    const { service, getEnabledTokens, send } = setup({ allowed: true });
+    getEnabledTokens.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Error 1102', {
+        code: 'P6000',
+        clientVersion: 'test',
+        meta: { status: 503, error_code: 1102 },
+      }),
+    );
+
+    await expect(service.notifyJournalReminder('u1', recipient)).resolves.toBe(
+      true,
+    );
+
+    expect(getEnabledTokens).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

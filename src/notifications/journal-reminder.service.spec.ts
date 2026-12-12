@@ -1,4 +1,8 @@
-import { JournalReminderService } from './journal-reminder.service';
+import { Logger } from '@nestjs/common';
+import {
+  JOURNAL_REMINDER_CONCURRENCY,
+  JournalReminderService,
+} from './journal-reminder.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
 import { NotificationPreferenceService } from './notification-preference.service';
@@ -53,7 +57,10 @@ describe('JournalReminderService', () => {
 
     await service.sendDueReminders(now);
 
-    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1');
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
+      'user-1',
+      expect.anything(),
+    );
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
       where: {
         userId: 'user-1',
@@ -269,7 +276,10 @@ describe('JournalReminderService', () => {
     ]);
 
     await service.sendDueReminders(nextDay);
-    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1');
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
+      'user-1',
+      expect.anything(),
+    );
     expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
       1,
       {
@@ -522,7 +532,10 @@ describe('JournalReminderService', () => {
     jest.setSystemTime(afterMidnight);
     await service.sendDueReminders(afterMidnight);
 
-    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1');
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
+      'user-1',
+      expect.anything(),
+    );
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: {
@@ -1203,18 +1216,21 @@ describe('JournalReminderService', () => {
 
       expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
         'user-1',
+        expect.anything(),
       );
     },
   );
 
   it('gives a later user a fresh lease timestamp even when the sweep instant is stale', async () => {
     const { service, prisma, notifications, pref } = setup(true);
+    // Fill the first chunk so user-2 only starts after it has finished.
+    const firstChunk = Array.from(
+      { length: JOURNAL_REMINDER_CONCURRENCY },
+      (_, index) => ({ ...pref, userId: index ? `filler-${index}` : 'user-1' }),
+    );
     prisma.notificationPreference.findMany.mockResolvedValueOnce([
-      pref,
-      {
-        ...pref,
-        userId: 'user-2',
-      },
+      ...firstChunk,
+      { ...pref, userId: 'user-2' },
     ]);
     const laterClaimedAt = new Date('2026-06-23T20:31:00.000Z');
     notifications.notifyJournalReminder.mockImplementation((userId: string) => {
@@ -1226,67 +1242,61 @@ describe('JournalReminderService', () => {
 
     await service.sendDueReminders(now);
 
-    expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
-      3,
-      {
-        where: {
-          userId: 'user-2',
-          pushEnabled: true,
-          journalReminders: true,
-          journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
-          reminderHour: 20,
-          user: { timezone: 'UTC' },
-          AND: [
-            {
-              OR: [
-                { lastReminderLocalDate: null },
-                { lastReminderLocalDate: { lt: '2026-06-23' } },
-              ],
-            },
-            {
-              OR: [
-                { reminderClaimLocalDate: null },
-                {
-                  reminderClaimLocalDate: '2026-06-23',
-                  OR: [
-                    { reminderClaimedAt: null },
-                    {
-                      reminderClaimedAt: {
-                        lt: new Date('2026-06-23T20:16:00.000Z'),
-                      },
+    expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-2',
+        pushEnabled: true,
+        journalReminders: true,
+        journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
+        reminderHour: 20,
+        user: { timezone: 'UTC' },
+        AND: [
+          {
+            OR: [
+              { lastReminderLocalDate: null },
+              { lastReminderLocalDate: { lt: '2026-06-23' } },
+            ],
+          },
+          {
+            OR: [
+              { reminderClaimLocalDate: null },
+              {
+                reminderClaimLocalDate: '2026-06-23',
+                OR: [
+                  { reminderClaimedAt: null },
+                  {
+                    reminderClaimedAt: {
+                      lt: new Date('2026-06-23T20:16:00.000Z'),
                     },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-        data: {
-          reminderClaimLocalDate: '2026-06-23',
-          reminderClaimedAt: laterClaimedAt,
-        },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
       },
-    );
-    expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
-      4,
-      {
-        where: {
-          userId: 'user-2',
-          reminderClaimLocalDate: '2026-06-23',
-          reminderClaimedAt: laterClaimedAt,
-          user: { timezone: 'UTC' },
-          OR: [
-            { lastReminderLocalDate: null },
-            { lastReminderLocalDate: { lt: '2026-06-23' } },
-          ],
-        },
-        data: {
-          lastReminderLocalDate: '2026-06-23',
-          reminderClaimLocalDate: null,
-          reminderClaimedAt: null,
-        },
+      data: {
+        reminderClaimLocalDate: '2026-06-23',
+        reminderClaimedAt: laterClaimedAt,
       },
-    );
+    });
+    expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-2',
+        reminderClaimLocalDate: '2026-06-23',
+        reminderClaimedAt: laterClaimedAt,
+        user: { timezone: 'UTC' },
+        OR: [
+          { lastReminderLocalDate: null },
+          { lastReminderLocalDate: { lt: '2026-06-23' } },
+        ],
+      },
+      data: {
+        lastReminderLocalDate: '2026-06-23',
+        reminderClaimLocalDate: null,
+        reminderClaimedAt: null,
+      },
+    });
   });
 
   it('reclaims an expired lease so a terminated worker cannot lose the reminder', async () => {
@@ -1310,5 +1320,107 @@ describe('JournalReminderService', () => {
     await service.sendDueReminders(afterLeaseExpiry);
 
     expect(notifications.notifyJournalReminder).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('JournalReminderService batch processing', () => {
+  const now = new Date('2026-06-23T20:15:00.000Z');
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(now);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function setup(userCount: number) {
+    const prefs = Array.from({ length: userCount }, (_, index) => ({
+      userId: `user-${index}`,
+      reminderHour: 20,
+      lastReminderLocalDate: null,
+      reminderClaimLocalDate: null,
+      reminderClaimedAt: null,
+      journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
+      user: { timezone: 'UTC', language: 'fr' },
+    }));
+    const prisma = {
+      notificationPreference: {
+        findMany: jest.fn().mockResolvedValue(prefs),
+        findUnique: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const notifications = {
+      notifyJournalReminder: jest.fn().mockResolvedValue(true),
+    };
+    const service = new JournalReminderService(
+      prisma as unknown as PrismaService,
+      notifications as unknown as NotificationsService,
+    );
+    const completedUserIds = () =>
+      prisma.notificationPreference.updateMany.mock.calls
+        .map(([args]) => args)
+        .filter((args) => args.data.lastReminderLocalDate !== undefined)
+        .map((args) => args.where.userId as string);
+    return { service, prisma, notifications, prefs, completedUserIds };
+  }
+
+  it('loads preferences once and hands each recipient to dispatch', async () => {
+    const { service, prisma, notifications, prefs } = setup(3);
+
+    await service.sendDueReminders(now);
+
+    expect(prisma.notificationPreference.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.notificationPreference.findUnique).not.toHaveBeenCalled();
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1', {
+      preference: prefs[1],
+      language: 'fr',
+      timezone: 'UTC',
+    });
+  });
+
+  it('processes users in bounded chunks', async () => {
+    const userCount = JOURNAL_REMINDER_CONCURRENCY * 2 + 5;
+    const { service, notifications, completedUserIds } = setup(userCount);
+    let inFlight = 0;
+    const inFlightAtStart: number[] = [];
+    notifications.notifyJournalReminder.mockImplementation(async () => {
+      inFlight += 1;
+      inFlightAtStart.push(inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return true;
+    });
+
+    jest.useRealTimers();
+    await service.sendDueReminders(now);
+
+    expect(Math.max(...inFlightAtStart)).toBe(JOURNAL_REMINDER_CONCURRENCY);
+    expect(completedUserIds()).toHaveLength(userCount);
+  });
+
+  it('isolates one user failing and leaves that reminder undelivered', async () => {
+    const userCount = JOURNAL_REMINDER_CONCURRENCY + 2;
+    const { service, notifications, completedUserIds } = setup(userCount);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    notifications.notifyJournalReminder.mockImplementation(
+      async (userId: string) => {
+        if (userId === 'user-1') throw new Error('transport down');
+        return true;
+      },
+    );
+
+    await expect(service.sendDueReminders(now)).resolves.toBeUndefined();
+
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledTimes(
+      userCount,
+    );
+    expect(completedUserIds()).toHaveLength(userCount - 1);
+    expect(completedUserIds()).not.toContain('user-1');
+    expect(warn).toHaveBeenCalledWith(
+      'Failed to send journal reminder for user user-1: Error: transport down',
+    );
+    warn.mockRestore();
   });
 });
