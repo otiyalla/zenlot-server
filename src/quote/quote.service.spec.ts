@@ -298,6 +298,28 @@ describe('QuoteService', () => {
     expect(getFMPList).toHaveBeenCalledTimes(1);
   });
 
+  it('retains the cached list for concurrent forced refreshes when the provider fails', async () => {
+    const getFMPList = jest
+      .spyOn(service, 'getFMPList')
+      .mockResolvedValueOnce(
+        forexList([
+          { symbol: 'EURUSD', fromCurrency: 'EUR', toCurrency: 'USD' },
+        ]),
+      )
+      .mockRejectedValueOnce(new Error('provider unavailable'));
+    const previous = await service.getAvailableForex();
+
+    await expect(
+      Promise.all([
+        service.refreshAvailableForex(),
+        service.refreshAvailableForex(),
+        service.getAvailableForex(),
+      ]),
+    ).resolves.toEqual([previous, previous, previous]);
+    await expect(service.refreshAvailableForex()).resolves.toEqual(previous);
+    expect(getFMPList).toHaveBeenCalledTimes(2);
+  });
+
   it('returns the price for the requested pair', async () => {
     fxQuote.fxRate.mockResolvedValue({ price: 1.085 });
 

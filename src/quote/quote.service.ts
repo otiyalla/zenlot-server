@@ -87,12 +87,12 @@ export class QuoteService {
 
   // This service can be expanded to include methods for fetching quotes, processing data, etc.
   // For now, it serves as a placeholder for future functionality related to quotes.
-  async getAvailableForex(): Promise<AvailableSymbols[]> {
+  async getAvailableForex(forceRefresh = false): Promise<AvailableSymbols[]> {
     const isFresh =
       this.availableForexCache !== null &&
       Date.now() - this.availableForexCachedAt <
         QuoteService.AVAILABLE_FOREX_TTL_MS;
-    if (isFresh) {
+    if (!forceRefresh && isFresh) {
       return this.availableForexCache as AvailableSymbols[];
     }
     if (
@@ -136,36 +136,10 @@ export class QuoteService {
     return this.availableForexRequest;
   }
 
-  clearAvailableForexCache() {
-    this.availableForexCache = null;
-    this.availableForexCachedAt = 0;
-    this.availableForexRetryAfter = 0;
-  }
-
   async refreshAvailableForex(): Promise<AvailableSymbols[]> {
-    const previous = this.availableForexCache;
-    const previousCachedAt = this.availableForexCachedAt;
-    this.clearAvailableForexCache();
-
-    try {
-      return await this.getAvailableForex();
-    } catch (error) {
-      if (!previous) {
-        this.logger.error('Error fetching available forex', error);
-        Sentry.captureException(error, {
-          extra: { context: 'refreshAvailableForex' },
-        });
-        throw new Error('Failed to fetch available forex');
-      }
-
-      // The fetch runs with an empty cache, so a failure cannot see the list
-      // it just cleared. Put that list back and back off before the next try.
-      this.availableForexCache = previous;
-      this.availableForexCachedAt = previousCachedAt;
-      this.availableForexRetryAfter =
-        Date.now() + QuoteService.AVAILABLE_FOREX_RETRY_DELAY_MS;
-      return previous;
-    }
+    // Revalidate without discarding the last successful list. Concurrent
+    // refreshes share a request and use the same fallback on provider failure.
+    return this.getAvailableForex(true);
   }
 
   async search(query: string): Promise<AvailableSymbols[]> {
