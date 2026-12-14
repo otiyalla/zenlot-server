@@ -1,6 +1,7 @@
 import {
   notificationPreference,
   Prisma,
+  PrismaClient,
 } from '../../prisma/generated/prisma/client';
 import { NotificationsService } from './notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -82,9 +83,13 @@ describe('NotificationsService dispatch', () => {
       closedReason: 'reached_tp',
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(markUsed).toHaveBeenCalledWith(['t1']);
+    expect(markUsed).toHaveBeenCalledWith(['t1'], expect.anything());
     // No undeliverable tokens this time (disableTokens itself no-ops on []).
-    expect(disableTokens).toHaveBeenCalledWith([], 'DeviceNotRegistered');
+    expect(disableTokens).toHaveBeenCalledWith(
+      [],
+      'DeviceNotRegistered',
+      expect.anything(),
+    );
   });
 
   it('disables tokens Expo reported as undeliverable', async () => {
@@ -93,7 +98,11 @@ describe('NotificationsService dispatch', () => {
       sendResult: { sentTokens: [], invalidTokens: ['t1'] },
     });
     await expect(service.notifyJournalReminder('u1')).resolves.toBe(false);
-    expect(disableTokens).toHaveBeenCalledWith(['t1'], 'DeviceNotRegistered');
+    expect(disableTokens).toHaveBeenCalledWith(
+      ['t1'],
+      'DeviceNotRegistered',
+      expect.anything(),
+    );
   });
 
   it('never throws into the caller (best-effort)', async () => {
@@ -112,7 +121,11 @@ describe('NotificationsService dispatch', () => {
     markUsed.mockRejectedValueOnce(new Error('database unavailable'));
 
     await expect(service.notifyJournalReminder('u1')).resolves.toBe(true);
-    expect(disableTokens).toHaveBeenCalledWith([], 'DeviceNotRegistered');
+    expect(disableTokens).toHaveBeenCalledWith(
+      [],
+      'DeviceNotRegistered',
+      expect.anything(),
+    );
   });
 
   it('preserves successful delivery when disabling invalid tokens fails', async () => {
@@ -151,19 +164,23 @@ describe('NotificationsService dispatch', () => {
 
 describe('NotificationsService preloaded recipient', () => {
   const recipient = {
+    db: {} as PrismaClient,
     preference: {} as notificationPreference,
     language: 'en',
     timezone: 'UTC',
   };
 
   it('skips the user and preference lookups', async () => {
-    const { service, findUser, getOrCreate, send } = setup({ allowed: true });
+    const { service, findUser, getOrCreate, getEnabledTokens, send } = setup({
+      allowed: true,
+    });
 
     await expect(service.notifyJournalReminder('u1', recipient)).resolves.toBe(
       true,
     );
 
     expect(findUser).not.toHaveBeenCalled();
+    expect(getEnabledTokens).toHaveBeenCalledWith('u1', recipient.db);
     expect(getOrCreate).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
   });

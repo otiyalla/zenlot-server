@@ -1,7 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
-import { notificationPreference } from '../../prisma/generated/prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import {
+  notificationPreference,
+  PrismaClient,
+} from '../../prisma/generated/prisma/client';
+import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
 import { withTransientRetry } from '../prisma/retry-transient';
 import { NotificationsService } from './notifications.service';
 import {
@@ -31,7 +34,7 @@ export class JournalReminderService {
   private readonly logger = new Logger(JournalReminderService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
+    @Inject(BACKGROUND_PRISMA) private readonly prisma: PrismaClient,
     private readonly notifications: NotificationsService,
   ) {}
 
@@ -191,6 +194,7 @@ export class JournalReminderService {
         delivered = await this.notifications.notifyJournalReminder(
           pref.userId,
           {
+            db: this.prisma,
             preference: pref,
             language: pref.user?.language,
             timezone: pref.user?.timezone,

@@ -1374,6 +1374,7 @@ describe('JournalReminderService batch processing', () => {
     expect(prisma.notificationPreference.findMany).toHaveBeenCalledTimes(1);
     expect(prisma.notificationPreference.findUnique).not.toHaveBeenCalled();
     expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1', {
+      db: prisma,
       preference: prefs[1],
       language: 'fr',
       timezone: 'UTC',
