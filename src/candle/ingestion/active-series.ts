@@ -16,6 +16,8 @@ export interface RefreshState {
 }
 
 const ACTIVE_KEY = 'zenlot:candle:active';
+const WATCHED_KEY = 'zenlot:candle:watched';
+const WATCHED_TTL_MS = 3 * 60_000;
 const STATE_KEY = 'zenlot:candle:refreshed';
 /** A series nobody asks for this long stops being ingested. */
 export const ACTIVE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -42,6 +44,25 @@ export class ActiveSeries {
     await this.safely('touch', undefined, async () => {
       const redis = await this.queue.client;
       await redis.zadd(ACTIVE_KEY, now, seriesMember(series));
+    });
+  }
+
+  async touchWatched(series: Series, now: number = Date.now()): Promise<void> {
+    await this.safely('touchWatched', undefined, async () => {
+      const redis = await this.queue.client;
+      await redis.zadd(WATCHED_KEY, now, seriesMember(series));
+    });
+  }
+
+  async watched(now: number = Date.now()): Promise<Series[]> {
+    return this.safely('watched', [], async () => {
+      const redis = await this.queue.client;
+      await redis.zremrangebyscore(WATCHED_KEY, '-inf', now - WATCHED_TTL_MS);
+      const members = await redis.zrangebyscore(WATCHED_KEY, '-inf', '+inf');
+      return members.flatMap((member) => {
+        const [pair, timeframe] = member.split(':');
+        return isTimeframe(timeframe) ? [{ pair, timeframe }] : [];
+      });
     });
   }
 

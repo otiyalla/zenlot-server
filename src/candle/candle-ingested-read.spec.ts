@@ -62,6 +62,7 @@ function fixture(
   const series = {
     state: jest.fn().mockResolvedValue(state),
     touch: jest.fn().mockResolvedValue(undefined),
+    touchWatched: jest.fn().mockResolvedValue(undefined),
     markRefreshed: jest.fn().mockResolvedValue(undefined),
     requestSweep: jest.fn().mockResolvedValue(undefined),
   };
@@ -185,7 +186,7 @@ describe('reads with background ingestion', () => {
     live.onModuleDestroy();
   });
 
-  it('leaves room ticks to the job and asks for a sweep', async () => {
+  it('polls the shared cache and asks for a sweep', async () => {
     jest.useFakeTimers({ now });
     const { service, series } = fixture([], fresh);
     const live = new CandleLiveService(
@@ -198,12 +199,12 @@ describe('reads with background ingestion', () => {
     live.subscribe('USDCAD', 'H1');
     await jest.advanceTimersByTimeAsync(CANDLE_REFRESH_MS);
 
-    expect(tick).not.toHaveBeenCalled();
+    expect(tick).toHaveBeenCalledTimes(CANDLE_REFRESH_MS / 60_000);
     expect(series.requestSweep).toHaveBeenCalledTimes(1);
     expect(live.watched()).toEqual([{ pair: 'USDCAD', timeframe: 'H1' }]);
     live.publish('USDCAD', 'H1');
     live.publish('EURUSD', 'H1');
-    expect(tick).toHaveBeenCalledTimes(1);
+    expect(tick).toHaveBeenCalledTimes(CANDLE_REFRESH_MS / 60_000 + 1);
     live.onModuleDestroy();
     jest.useRealTimers();
   });

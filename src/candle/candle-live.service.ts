@@ -25,8 +25,8 @@ type TickHandler = (pair: string, timeframe: Timeframe) => void;
 
 /**
  * Tracks the live candle rooms and drives their ticks, so connected clients
- * never multiply upstream API calls. By default each room has one refresh
- * timer; with background ingestion the job calls `publish` instead.
+ * never multiply upstream API calls. With background ingestion each room
+ * polls the shared cache so updates reach sockets on any API replica.
  */
 @Injectable()
 export class CandleLiveService implements OnModuleDestroy {
@@ -52,17 +52,18 @@ export class CandleLiveService implements OnModuleDestroy {
       existing.count += 1;
       return;
     }
-    let timer: NodeJS.Timeout | undefined;
-    if (this.series && isBackgroundIngestionEnabled()) {
+    const registry = isBackgroundIngestionEnabled() ? this.series : undefined;
+    if (registry) {
       void this.sweepIfIngested(pair, timeframe);
-    } else {
-      timer = setInterval(
-        () => this.onTick?.(pair, timeframe),
-        CANDLE_REFRESH_MS,
-      );
-      // Don't keep the event loop (or tests) alive on this timer.
-      timer.unref?.();
     }
+    const timer = setInterval(
+      () => {
+        if (registry) void registry.touchWatched({ pair, timeframe });
+        this.onTick?.(pair, timeframe);
+      },
+      registry ? 60_000 : CANDLE_REFRESH_MS,
+    );
+    timer.unref?.();
     this.rooms.set(key, { count: 1, pair, timeframe, timer });
     this.logger.log(`Live room opened: ${key}`);
   }
@@ -97,6 +98,7 @@ export class CandleLiveService implements OnModuleDestroy {
     timeframe: Timeframe,
   ): Promise<void> {
     if (await this.series?.state({ pair, timeframe })) {
+      await this.series?.touchWatched({ pair, timeframe });
       await this.series?.requestSweep();
     }
   }

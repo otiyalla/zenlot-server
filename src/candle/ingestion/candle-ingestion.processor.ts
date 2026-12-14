@@ -73,7 +73,9 @@ export class CandleIngestionProcessor
     if (!isBackgroundIngestionEnabled()) return;
     const now = Date.now();
     const watched = new Map(
-      this.live.watched().map((s) => [seriesMember(s), s]),
+      [...(await this.series.watched(now)), ...this.live.watched()].map(
+        (s) => [seriesMember(s), s] as const,
+      ),
     );
     // Subscribers can outlast the last request: keep their series active.
     await Promise.all(

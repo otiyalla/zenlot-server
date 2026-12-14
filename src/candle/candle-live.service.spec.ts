@@ -1,3 +1,4 @@
+import { ActiveSeries } from './ingestion/active-series';
 import {
   CandleLiveService,
   CANDLE_REFRESH_MS,
@@ -47,6 +48,34 @@ describe('CandleLiveService', () => {
     expect(onTick).not.toHaveBeenCalled();
     jest.advanceTimersByTime(CANDLE_REFRESH_MS);
     expect(onTick).toHaveBeenCalledWith('EURUSD', 'H1');
+  });
+
+  it('polls cache-only ticks and renews the shared watch in background mode', async () => {
+    const wrappedEnv = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CANDLE_BACKGROUND_INGESTION: 'true',
+    });
+    try {
+      const registry = {
+        state: jest.fn().mockResolvedValue({ at: 0, ok: true }),
+        requestSweep: jest.fn().mockResolvedValue(undefined),
+        touchWatched: jest.fn().mockResolvedValue(undefined),
+      };
+      service = new CandleLiveService(
+        candleService as unknown as CandleService,
+        registry as unknown as ActiveSeries,
+      );
+      const onTick = jest.fn();
+      service.registerTickHandler(onTick);
+      service.subscribe('EURUSD', 'H1');
+
+      await jest.advanceTimersByTimeAsync(60_000);
+
+      expect(registry.touchWatched).toHaveBeenCalledTimes(2);
+      expect(onTick).toHaveBeenCalledWith('EURUSD', 'H1');
+    } finally {
+      wrappedEnv.restore();
+    }
   });
 
   it('stops ticking after the room closes', () => {

@@ -16,14 +16,14 @@ export function isDue(
   now: number,
 ): boolean {
   if (!state) return true;
-  // One refresh after the market closes settles the last bar; then wait.
+  if (!state.ok) return now - state.at >= RETRY_MS;
+  // A successful refresh after the market closes settles the last bar.
   if (
     isRegularlyClosed(series.pair, now) &&
     isRegularlyClosed(series.pair, state.at)
   ) {
     return false;
   }
-  if (!state.ok) return now - state.at >= RETRY_MS;
   if (watched && now - state.at >= WATCHED_REFRESH_MS) return true;
   const barMs = timeframeSpec(series.timeframe).durationMs;
   const lastClose =

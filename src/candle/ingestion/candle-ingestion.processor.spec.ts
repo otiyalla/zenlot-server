@@ -28,6 +28,7 @@ function fixture(
   });
   const series = {
     list: jest.fn().mockResolvedValue(active),
+    watched: jest.fn().mockResolvedValue([]),
     touch: jest.fn().mockResolvedValue(undefined),
     state: jest.fn((x: Series) => Promise.resolve(states[x.pair])),
     markRefreshed: jest.fn().mockResolvedValue(undefined),
@@ -53,6 +54,16 @@ describe('CandleIngestionProcessor', () => {
     delete process.env.CANDLE_BACKGROUND_INGESTION;
     delete process.env.CANDLE_INGEST_CALLS_PER_MINUTE;
     jest.restoreAllMocks();
+  });
+
+  it('keeps a series watched by another API replica refreshed', async () => {
+    const { processor, series, refreshSeries } = fixture([]);
+    series.watched.mockResolvedValueOnce([s('USDCAD')]);
+
+    await processor.process();
+
+    expect(refreshSeries).toHaveBeenCalledWith('USDCAD', 'H1');
+    expect(series.touch).toHaveBeenCalledWith(s('USDCAD'), now);
   });
 
   it('refreshes watched series first, then the longest waiting', async () => {
