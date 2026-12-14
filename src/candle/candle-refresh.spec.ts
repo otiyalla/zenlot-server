@@ -131,6 +131,19 @@ describe('candle refresh', () => {
     expect(statement.values[2]).toEqual(new Date(now - H4));
   });
 
+  it('upserts a bar when another writer inserts it before the bulk insert', async () => {
+    const stored: Row[] = [];
+    for (let ts = now - 300 * H4; ts < now; ts += H4) stored.push(row(ts));
+    const { service, db } = fixture(stored);
+    db.candle.createMany.mockResolvedValueOnce({ count: 0 });
+
+    await service.getCandles(query);
+
+    expect(db.$executeRaw).toHaveBeenCalledTimes(1);
+    const [statement] = db.$executeRaw.mock.calls[0] as [{ values: unknown[] }];
+    expect(statement.values[2]).toEqual(new Date(now));
+  });
+
   it.each(['provider', 'write'])(
     'serves stored candles as stale when the %s fails',
     async (failure) => {
