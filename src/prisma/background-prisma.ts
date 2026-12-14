@@ -30,21 +30,21 @@ export class BackgroundPrismaClient
 }
 
 /**
- * Uses DIRECT_DATABASE_URL when it is set, otherwise the app's main client, so
+ * Uses BACKGROUND_DATABASE_URL when it is set, otherwise the app's main client, so
  * environments without the variable keep working unchanged.
  */
 export function createBackgroundPrisma(prisma: PrismaService): PrismaClient {
-  const connectionString = process.env.DIRECT_DATABASE_URL;
+  const connectionString = process.env.BACKGROUND_DATABASE_URL;
   if (!connectionString) return prisma;
 
   // Never include the value in the message: it carries the database password.
   if (!/^postgres(ql)?:\/\//.test(connectionString)) {
     throw new Error(
-      'DIRECT_DATABASE_URL must be a postgres:// or postgresql:// connection string',
+      'BACKGROUND_DATABASE_URL must be a postgres:// or postgresql:// connection string',
     );
   }
   new Logger('BackgroundPrisma').log(
-    'Background jobs are using DIRECT_DATABASE_URL',
+    'Background jobs are using BACKGROUND_DATABASE_URL',
   );
   return new BackgroundPrismaClient(connectionString);
 }
