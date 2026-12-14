@@ -292,17 +292,21 @@ export class JournalService {
         dto.isPinned !== undefined ||
         dto.isArchived !== undefined ||
         (dto.symbol !== undefined && dto.symbol !== trade.symbol) ||
-        (dto.tags !== undefined &&
-          (!Array.isArray(dto.tags) ||
-            dto.tags.length !== trade.tags.length ||
-            dto.tags.some((tag, index) => tag !== trade.tags[index])))
+        (dto.tags !== undefined && !Array.isArray(dto.tags))
       ) {
         throw new BadRequestException(
-          'Only note content can be edited on legacy trade notes',
+          'Only note content and tags can be edited on legacy trade notes',
         );
       }
 
       const data: Prisma.tradeUpdateInput = {};
+      if (
+        dto.tags !== undefined &&
+        (dto.tags.length !== trade.tags.length ||
+          dto.tags.some((tag, index) => tag !== trade.tags[index]))
+      ) {
+        data.tags = dto.tags;
+      }
       if (dto.plainText !== undefined) data.plainText = dto.plainText;
       if (dto.editorState !== undefined) data.editorState = dto.editorState;
       const note = await this.prisma.trade.update({

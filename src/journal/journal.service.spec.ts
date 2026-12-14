@@ -274,9 +274,35 @@ describe('JournalService', () => {
       expect(prisma.journal.update).not.toHaveBeenCalled();
     });
 
+    it.each([{ tags: ['breakout', 'reviewed'] }, { tags: [] }])(
+      'updates only the owned trade tags to $tags when editing its note',
+      async ({ tags }) => {
+        prisma.journal.findFirst.mockResolvedValueOnce(null);
+        prisma.trade.findFirst.mockResolvedValueOnce({
+          symbol: 'EURUSD',
+          tags: ['plan'],
+        });
+        prisma.trade.update.mockResolvedValueOnce({ id: 'trade-1', tags });
+
+        await expect(
+          service.updateByUser('trade-1', owner, {
+            tradeId: 'trade-1',
+            tags,
+          }),
+        ).resolves.toEqual({ id: 'trade-1', tradeId: 'trade-1', tags });
+
+        expect(prisma.trade.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { id: 'trade-1', userId: owner, plainText: { not: null } },
+            data: { tags },
+          }),
+        );
+        expect(prisma.journal.update).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([
       { title: 'Cannot be stored on trade' },
-      { tags: ['overwrites-trade-tags'] },
       { symbol: 'GBPUSD' },
       { isPinned: true },
       { isArchived: true },
