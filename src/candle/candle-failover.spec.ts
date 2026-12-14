@@ -22,6 +22,13 @@ function fixture(separateStores = false) {
     },
   ];
   let active: CandleSource | undefined;
+  const put = (rows: Row[], row: Row) => {
+    const index = rows.findIndex(
+      (r) => r.source === row.source && +r.ts === +row.ts,
+    );
+    if (index < 0) rows.push(row);
+    else rows[index] = row;
+  };
   const cache = (rows: Row[]) => ({
     findFirst: jest.fn(() => Promise.resolve(rows.at(-1))),
     findMany: jest.fn(
@@ -41,12 +48,8 @@ function fixture(separateStores = false) {
             .sort((a, b) => +a.ts - +b.ts),
         ),
     ),
-    upsert: jest.fn(({ create }: { create: Row }) => {
-      const index = rows.findIndex(
-        (r) => r.source === create.source && +r.ts === +create.ts,
-      );
-      if (index < 0) rows.push(create);
-      else rows[index] = create;
+    createMany: jest.fn(({ data }: { data: Row[] }) => {
+      for (const row of data) put(rows, row);
       return Promise.resolve();
     }),
   });
@@ -64,7 +67,32 @@ function fixture(separateStores = false) {
         return Promise.resolve();
       }),
     },
-    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+    // Apply the bulk update: ten bound values per row.
+    $executeRaw: jest.fn(
+      ({ sql, values }: { sql: string; values: unknown[] }) => {
+        const target = sql.includes('"candleProviderBar"')
+          ? providerRows
+          : rows;
+        for (let i = 0; i < values.length; i += 10) {
+          const [, , ts, open, high, low, close, , source] = values.slice(
+            i,
+            i + 10,
+          ) as [
+            string,
+            string,
+            Date,
+            number,
+            number,
+            number,
+            number,
+            null,
+            CandleSource,
+          ];
+          put(target, { ts, open, high, low, close, source });
+        }
+        return Promise.resolve(0);
+      },
+    ),
   };
   const candles = (from: number, to: number) => {
     const bars: Candle[] = [];
@@ -119,7 +147,7 @@ describe('Automatic candle failover', () => {
       expect(initial.source).toBe('massive');
       expect(initial.candles.length).toBeGreaterThan(0);
       expect(db.candleFeed.upsert).not.toHaveBeenCalled();
-      expect(db.candle.upsert).not.toHaveBeenCalled();
+      expect(db.candle.createMany).not.toHaveBeenCalled();
       primary.fetchCandles.mockClear().mockResolvedValue([]);
       backup.fetchCandles.mockClear().mockResolvedValue([]);
       const restarted = new CandleService(db as never, [primary, backup]);
