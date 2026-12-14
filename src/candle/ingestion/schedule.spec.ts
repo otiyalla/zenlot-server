@@ -1,0 +1,44 @@
+import { isDue, RETRY_MS, WATCHED_REFRESH_MS } from './schedule';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** Wednesday 12:30 UTC. */
+const now = Date.UTC(2026, 11, 9, 12, 30);
+const series = { pair: 'USDCAD', timeframe: 'H1' as const };
+const ok = (at: number) => ({ at, ok: true });
+
+describe('isDue', () => {
+  it('is due for a series never refreshed', () => {
+    expect(isDue(series, undefined, false, now)).toBe(true);
+  });
+
+  it('refreshes an unwatched series once per closed bar', () => {
+    // The 12:00 bar closed (plus grace) after 11:50 but not after 12:05.
+    expect(isDue(series, ok(now - 40 * MINUTE), false, now)).toBe(true);
+    expect(isDue(series, ok(now - 25 * MINUTE), false, now)).toBe(false);
+  });
+
+  it('waits out the grace period after a bar closes', () => {
+    const justClosed = Date.UTC(2026, 11, 9, 13, 0, 30);
+    expect(isDue(series, ok(now), false, justClosed)).toBe(false);
+    expect(isDue(series, ok(now), false, justClosed + MINUTE)).toBe(true);
+  });
+
+  it('refreshes a watched series every five minutes', () => {
+    expect(isDue(series, ok(now - WATCHED_REFRESH_MS), true, now)).toBe(true);
+    expect(isDue(series, ok(now - MINUTE), true, now)).toBe(false);
+  });
+
+  it('retries a failed refresh after a delay, not every sweep', () => {
+    const failed = (at: number) => ({ at, ok: false });
+    expect(isDue(series, failed(now - MINUTE), true, now)).toBe(false);
+    expect(isDue(series, failed(now - RETRY_MS), false, now)).toBe(true);
+  });
+
+  it('refreshes once after the weekend close, then waits for reopening', () => {
+    const fridayOpen = Date.UTC(2026, 11, 11, 21, 30);
+    const saturday = Date.UTC(2026, 11, 12, 12);
+    expect(isDue(series, ok(fridayOpen), true, saturday)).toBe(true);
+    expect(isDue(series, ok(saturday - HOUR), true, saturday)).toBe(false);
+  });
+});

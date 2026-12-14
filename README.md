@@ -124,3 +124,18 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 ## License
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+
+## Candle ingestion
+
+By default `GET /candle` is a read-through cache: it fetches missing bars from a
+provider during the request. With `CANDLE_BACKGROUND_INGESTION=true`, a BullMQ
+job keeps recently requested and subscribed series up to date and the request
+reads stored bars. A request still fetches history that was never stored.
+
+- Restart the server after changing the flag.
+- `CANDLE_INGEST_CALLS_PER_MINUTE` (default 5) stops a sweep once the primary
+  provider has had that many calls in the last minute. Set it to your plan's
+  limit. One series can use more than one call.
+- Stored bars that are behind are returned with `stale: true`.
+- Job writes use `BACKGROUND_DATABASE_URL` when it is set.
+- The queue's worker holds one Redis connection even with the flag off.

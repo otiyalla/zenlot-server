@@ -1,5 +1,7 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { CandleService, LiveCandleUpdate } from './candle.service';
+import { ActiveSeries } from './ingestion/active-series';
+import { isBackgroundIngestionEnabled } from './ingestion/ingestion.config';
 import { Timeframe } from './interface/candle.interface';
 
 /** Socket.io room name for a pair/timeframe subscription. */
@@ -15,17 +17,16 @@ interface RoomState {
   count: number;
   pair: string;
   timeframe: Timeframe;
-  timer: NodeJS.Timeout;
+  /** Unset with background ingestion, where the job drives the ticks. */
+  timer?: NodeJS.Timeout;
 }
 
 type TickHandler = (pair: string, timeframe: Timeframe) => void;
 
 /**
- * Owns the per-room refresh schedulers for the live candle feed. One timer per
- * active (pair, timeframe) regardless of how many clients are watching — the
- * tick refreshes the cache once and the gateway fans the result out to every
- * subscriber, so connected clients never multiply upstream API calls. The timer
- * starts on the first subscriber and stops when the last one leaves.
+ * Tracks the live candle rooms and drives their ticks, so connected clients
+ * never multiply upstream API calls. By default each room has one refresh
+ * timer; with background ingestion the job calls `publish` instead.
  */
 @Injectable()
 export class CandleLiveService implements OnModuleDestroy {
@@ -33,7 +34,10 @@ export class CandleLiveService implements OnModuleDestroy {
   private readonly rooms = new Map<string, RoomState>();
   private onTick?: TickHandler;
 
-  constructor(private readonly candleService: CandleService) {}
+  constructor(
+    private readonly candleService: CandleService,
+    @Optional() private readonly series?: ActiveSeries,
+  ) {}
 
   /** Wire the broadcast callback (provided by the gateway). */
   registerTickHandler(handler: TickHandler): void {
@@ -48,12 +52,17 @@ export class CandleLiveService implements OnModuleDestroy {
       existing.count += 1;
       return;
     }
-    const timer = setInterval(
-      () => this.onTick?.(pair, timeframe),
-      CANDLE_REFRESH_MS,
-    );
-    // Don't keep the event loop (or tests) alive on this timer.
-    timer.unref?.();
+    let timer: NodeJS.Timeout | undefined;
+    if (this.series && isBackgroundIngestionEnabled()) {
+      void this.sweepIfIngested(pair, timeframe);
+    } else {
+      timer = setInterval(
+        () => this.onTick?.(pair, timeframe),
+        CANDLE_REFRESH_MS,
+      );
+      // Don't keep the event loop (or tests) alive on this timer.
+      timer.unref?.();
+    }
     this.rooms.set(key, { count: 1, pair, timeframe, timer });
     this.logger.log(`Live room opened: ${key}`);
   }
@@ -77,6 +86,34 @@ export class CandleLiveService implements OnModuleDestroy {
     timeframe: Timeframe,
   ): Promise<LiveCandleUpdate | null> {
     return this.candleService.getLiveUpdate(pair, timeframe);
+  }
+
+  /**
+   * Refresh a newly watched series without waiting for the next sweep. A series
+   * never fetched is left alone: the chart's own request is fetching it now.
+   */
+  private async sweepIfIngested(
+    pair: string,
+    timeframe: Timeframe,
+  ): Promise<void> {
+    if (await this.series?.state({ pair, timeframe })) {
+      await this.series?.requestSweep();
+    }
+  }
+
+  /** Series with at least one subscriber. */
+  watched(): { pair: string; timeframe: Timeframe }[] {
+    return [...this.rooms.values()].map(({ pair, timeframe }) => ({
+      pair,
+      timeframe,
+    }));
+  }
+
+  /** Push the latest stored bars to a room's subscribers. */
+  publish(pair: string, timeframe: Timeframe): void {
+    if (this.rooms.has(candleRoomKey(pair, timeframe))) {
+      this.onTick?.(pair, timeframe);
+    }
   }
 
   activeRoomCount(): number {

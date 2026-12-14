@@ -1,0 +1,210 @@
+import { CandleLiveService, CANDLE_REFRESH_MS } from './candle-live.service';
+import { CandleService } from './candle.service';
+import { ActiveSeries, RefreshState } from './ingestion/active-series';
+import { Candle, CandleProvider } from './interface/candle.interface';
+
+jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** Wednesday 12:30 UTC. */
+const now = Date.UTC(2026, 11, 9, 12, 30);
+const thisBar = Date.UTC(2026, 11, 9, 12);
+const query = { symbol: 'USDCAD', timeframe: 'H1' as const };
+
+function bars(last: number, count = 300) {
+  return Array.from({ length: count }, (_, i) => ({
+    ts: new Date(last - (count - 1 - i) * HOUR),
+    open: 1,
+    high: 2,
+    low: 0.5,
+    close: 1.1,
+    volume: null,
+    source: 'massive',
+  }));
+}
+
+function fixture(
+  stored: ReturnType<typeof bars>,
+  state: RefreshState | undefined,
+) {
+  const rows = [...stored];
+  const db = {
+    candle: {
+      findFirst: jest.fn(() => Promise.resolve(rows.at(-1) ?? null)),
+      findMany: jest.fn(({ where }: { where: { ts: Record<string, Date> } }) =>
+        Promise.resolve(
+          rows.filter((r) => r.ts >= where.ts.gte && r.ts <= where.ts.lte),
+        ),
+      ),
+      createMany: jest.fn(({ data }: { data: typeof rows }) => {
+        rows.push(...data);
+        rows.sort((a, b) => +a.ts - +b.ts);
+        return Promise.resolve();
+      }),
+    },
+    $executeRaw: jest.fn().mockResolvedValue(0),
+  };
+  const fetchCandles = jest.fn(
+    (_pair: string, _tf: string, from: number, to: number) => {
+      const fetched: Candle[] = [];
+      for (let ts = Math.ceil(from / HOUR) * HOUR; ts <= to; ts += HOUR) {
+        fetched.push({ ts, open: 1, high: 2, low: 0.5, close: 1.2 });
+      }
+      return Promise.resolve(fetched);
+    },
+  );
+  const provider: CandleProvider = {
+    source: 'massive',
+    isConfigured: () => true,
+    fetchCandles,
+  };
+  const series = {
+    state: jest.fn().mockResolvedValue(state),
+    touch: jest.fn().mockResolvedValue(undefined),
+    markRefreshed: jest.fn().mockResolvedValue(undefined),
+    requestSweep: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new CandleService(
+    db as never,
+    [provider],
+    undefined,
+    series as unknown as ActiveSeries,
+  );
+  return { service, series, db, fetchCandles };
+}
+
+describe('reads with background ingestion', () => {
+  const fresh = { at: now - MINUTE, ok: true };
+
+  beforeEach(() => {
+    process.env.CANDLE_BACKGROUND_INGESTION = 'true';
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+  });
+  afterEach(() => {
+    delete process.env.CANDLE_BACKGROUND_INGESTION;
+    jest.restoreAllMocks();
+  });
+
+  it('serves stored bars without calling a provider', async () => {
+    const { service, series, db, fetchCandles } = fixture(bars(thisBar), fresh);
+
+    const result = await service.getCandles(query);
+
+    expect(result.candles).toHaveLength(300);
+    expect(result.stale).toBe(false);
+    expect(fetchCandles).not.toHaveBeenCalled();
+    expect(db.candle.createMany).not.toHaveBeenCalled();
+    expect(series.touch).toHaveBeenCalledWith(
+      { pair: 'USDCAD', timeframe: 'H1' },
+      now,
+    );
+  });
+
+  it.each([
+    ['the job has fallen behind on bars', bars(thisBar - 3 * HOUR), fresh],
+    ['the last refresh failed', bars(thisBar), { at: now, ok: false }],
+    ['the forming bar is old', bars(thisBar), { at: now - HOUR, ok: true }],
+  ])('marks stored bars delayed when %s', async (_name, stored, state) => {
+    const { service, fetchCandles } = fixture(stored, state);
+
+    await expect(service.getCandles(query)).resolves.toMatchObject({
+      stale: true,
+    });
+    expect(fetchCandles).not.toHaveBeenCalled();
+  });
+
+  it('fetches a series that is not being ingested, then records it', async () => {
+    const { service, series, fetchCandles } = fixture([], undefined);
+
+    const result = await service.getCandles(query);
+
+    expect(result.candles.length).toBeGreaterThanOrEqual(300);
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
+    expect(series.markRefreshed).toHaveBeenCalledWith(
+      { pair: 'USDCAD', timeframe: 'H1' },
+      true,
+    );
+    // Registering earlier would let a sweep fetch the same window in parallel.
+    expect(series.touch.mock.invocationCallOrder[0]).toBeGreaterThan(
+      fetchCandles.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('fetches history older than anything stored', async () => {
+    const { service, fetchCandles } = fixture(bars(thisBar, 20), fresh);
+
+    await service.getCandles(query);
+
+    expect(fetchCandles).toHaveBeenCalled();
+  });
+
+  it('never calls a provider for a live push', async () => {
+    const { service, fetchCandles } = fixture(bars(thisBar - 5 * HOUR), fresh);
+
+    const update = await service.getLiveUpdate('USDCAD', 'H1');
+
+    expect(update?.bars).toHaveLength(3);
+    expect(update?.stale).toBe(true);
+    expect(fetchCandles).not.toHaveBeenCalled();
+  });
+
+  it('lets the job fetch only from the last stored bar', async () => {
+    const { service, fetchCandles, db } = fixture(
+      bars(thisBar - 2 * HOUR),
+      fresh,
+    );
+
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(true);
+
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
+    expect(fetchCandles.mock.calls[0][2]).toBeGreaterThanOrEqual(
+      thisBar - 3 * HOUR,
+    );
+    expect(db.candle.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a refresh the provider could not serve', async () => {
+    const { service, fetchCandles } = fixture(bars(thisBar - 2 * HOUR), fresh);
+    fetchCandles.mockRejectedValue(new Error('429'));
+
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+  });
+
+  it('does not force a sweep for a series still being fetched', async () => {
+    const { service, series } = fixture([], undefined);
+    const live = new CandleLiveService(
+      service,
+      series as unknown as ActiveSeries,
+    );
+
+    live.subscribe('USDCAD', 'H1');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(series.requestSweep).not.toHaveBeenCalled();
+    live.onModuleDestroy();
+  });
+
+  it('leaves room ticks to the job and asks for a sweep', async () => {
+    jest.useFakeTimers({ now });
+    const { service, series } = fixture([], fresh);
+    const live = new CandleLiveService(
+      service,
+      series as unknown as ActiveSeries,
+    );
+    const tick = jest.fn();
+    live.registerTickHandler(tick);
+
+    live.subscribe('USDCAD', 'H1');
+    await jest.advanceTimersByTimeAsync(CANDLE_REFRESH_MS);
+
+    expect(tick).not.toHaveBeenCalled();
+    expect(series.requestSweep).toHaveBeenCalledTimes(1);
+    expect(live.watched()).toEqual([{ pair: 'USDCAD', timeframe: 'H1' }]);
+    live.publish('USDCAD', 'H1');
+    live.publish('EURUSD', 'H1');
+    expect(tick).toHaveBeenCalledTimes(1);
+    live.onModuleDestroy();
+    jest.useRealTimers();
+  });
+});
