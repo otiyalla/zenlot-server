@@ -30,6 +30,7 @@ import { StopAdjustment } from '../evaluation/engine';
 import { QuoteGateway } from '../quote/quote.gateway';
 import {
   assertAccountCurrencyMatches,
+  canonicalAccountCurrency,
   lockAccountCurrency,
 } from './account-currency-integrity';
 
@@ -314,16 +315,18 @@ export class TradeLogService {
     );
     const status = pnl >= 0 ? 'closed_in_profit' : 'closed_in_loss';
 
-    // Ensure a risk profile row exists so the balance increment below succeeds.
-    await this.riskProfileService.getProfile(userId);
-
     const { updated, before, after } = await this.prisma.$transaction(
       async (tx) => {
+        const { accountCurrency } = await lockAccountCurrency(tx, userId);
+        const balanceReviewRequired =
+          canonicalAccountCurrency(accountCurrency) !==
+          canonicalAccountCurrency(existing.accountCurrency);
         const closeData = {
           closedPrice: exitPrice,
           closedExchangeRate: closeExchangeRate,
           pnl,
           rMultiple,
+          balanceReviewRequired,
           status,
           closedAt: new Date(),
           closedReason: 'manual',
@@ -342,6 +345,12 @@ export class TradeLogService {
         const updated =
           (await tx.trade.findUnique({ where: { id: tradeId } })) ??
           ({ ...existing, ...closeData } as trade);
+
+        if (balanceReviewRequired) {
+          return { updated, before: null, after: null };
+        }
+        // Ensure a profile only when this close can actually settle.
+        await this.riskProfileService.getProfile(userId, tx);
 
         // Snapshot circuit-breaker flags around settlement to detect new breaches.
         const before = await tx.drawdownState.findUnique({
@@ -577,13 +586,17 @@ export class TradeLogService {
           )
         : null;
 
-    // Ensure a risk profile row exists so the balance increment below succeeds.
-    await this.riskProfileService.getProfile(userId);
-
     const { updated, before, after } = await this.prisma.$transaction(
       async (tx) => {
+        const { accountCurrency } = await lockAccountCurrency(tx, userId);
+        const balanceReviewRequired =
+          pnl !== null &&
+          canonicalAccountCurrency(accountCurrency) !==
+            canonicalAccountCurrency(existing.accountCurrency);
         const closeData = {
           ...data,
+          // Trade amounts remain denominated in the immutable opening currency.
+          accountCurrency: existing.accountCurrency,
           status,
           closedPrice: settles ? resolvedExit : null,
           closedExchangeRate: closeExchangeRate,
@@ -594,6 +607,7 @@ export class TradeLogService {
           closedAt: (data.closedAt as Date | undefined) ?? new Date(),
           pnl,
           rMultiple,
+          balanceReviewRequired,
         } as Prisma.tradeUpdateManyMutationInput;
         // Claim only an open trade owned by this user. This closes the race
         // between the caller's snapshot and settlement of realized PnL.
@@ -608,6 +622,12 @@ export class TradeLogService {
           (await tx.trade.findUnique({ where: { id: existing.id } })) ??
           ({ ...existing, ...closeData } as trade);
 
+        if (balanceReviewRequired || pnl === null) {
+          return { updated, before: null, after: null };
+        }
+        // Ensure a profile only when this close can actually settle.
+        await this.riskProfileService.getProfile(userId, tx);
+
         // Snapshot circuit-breaker flags around settlement to detect new breaches.
         const before = await tx.drawdownState.findUnique({
           where: { userId },
@@ -617,10 +637,8 @@ export class TradeLogService {
             monthlyBreached: true,
           },
         });
-        if (pnl !== null) {
-          // Increment balance + recompute drawdown atomically with the close.
-          await this.drawdownService.settleRealizedPnL(tx, userId, pnl);
-        }
+        // Increment balance + recompute drawdown atomically with the close.
+        await this.drawdownService.settleRealizedPnL(tx, userId, pnl);
         const after = await tx.drawdownState.findUnique({
           where: { userId },
           select: {
@@ -682,18 +700,22 @@ export class TradeLogService {
       throw new NotFoundException('Trade not found');
     }
 
-    // Round to the same 2dp precision settleRealizedPnL used when it applied the
-    // PnL, so the reversal is the exact inverse (the stored trade.pnl is the raw,
-    // unrounded calculatePnL output; settlement incremented the rounded value).
-    const reversePnl =
-      SETTLED_STATUSES.has(existing.status) && existing.pnl
-        ? Math.round((existing.pnl + Number.EPSILON) * 100) / 100
-        : 0;
-
     await this.prisma.$transaction(async (tx) => {
-      await tx.trade.delete({ where: { id: tradeId } });
+      const { accountCurrency } = await lockAccountCurrency(tx, userId);
+      const deleted = await tx.trade.delete({ where: { id: tradeId, userId } });
+      // Use the committed row, not the pre-lock snapshot: a close can win the
+      // user-row lock while this deletion is waiting for it.
+      const reversePnl =
+        SETTLED_STATUSES.has(deleted.status) && deleted.pnl
+          ? Math.round((deleted.pnl + Number.EPSILON) * 100) / 100
+          : 0;
 
-      if (reversePnl !== 0) {
+      if (
+        reversePnl !== 0 &&
+        !deleted.balanceReviewRequired &&
+        canonicalAccountCurrency(accountCurrency) ===
+          canonicalAccountCurrency(deleted.accountCurrency)
+      ) {
         // Mirror settleRealizedPnL's profile gate: settlement is a no-op when the
         // user has no risk profile (e.g. an auto-closed trade whose settlement was
         // skipped because no profile existed). With no settlement to undo, there

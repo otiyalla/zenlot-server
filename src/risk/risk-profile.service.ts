@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { riskProfile } from '../../prisma/generated/prisma/client';
+import { Prisma, riskProfile } from '../../prisma/generated/prisma/client';
 import { UpdateRiskProfileDto } from './dto/update-risk-profile.dto';
 import { DrawdownService } from './drawdown.service';
 import {
@@ -73,8 +73,11 @@ export class RiskProfileService {
    * Returns the user's risk profile, lazily creating one with the spec's
    * conservative defaults on first access (1% / 3% / 5% / 8% / 10% / 5 / 6%).
    */
-  async getProfile(userId: string): Promise<RiskProfileResponse> {
-    const profile = await this.prisma.riskProfile.upsert({
+  async getProfile(
+    userId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<RiskProfileResponse> {
+    const profile = await db.riskProfile.upsert({
       where: { userId },
       update: {},
       create: { userId },
