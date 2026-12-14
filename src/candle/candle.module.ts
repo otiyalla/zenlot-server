@@ -1,4 +1,16 @@
+import { IngestionBudget } from './ingestion/ingestion-budget';
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { PrismaClient } from '../../prisma/generated/prisma/client';
+import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
+import { PrismaService } from '../prisma/prisma.service';
+import { ActiveSeries } from './ingestion/active-series';
+import { CandleIngestionProcessor } from './ingestion/candle-ingestion.processor';
+import {
+  CANDLE_INGEST_QUEUE,
+  CANDLE_INGESTOR,
+} from './ingestion/ingestion.config';
+import { ProviderBudget } from './util/provider-budget';
 import { CandleController } from './candle.controller';
 import { CandleService } from './candle.service';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -18,6 +30,7 @@ import { SocketSessionModule } from '../auth/socket-session.module';
     AuthModule,
     ProviderBudgetModule,
     SocketSessionModule,
+    BullModule.registerQueue({ name: CANDLE_INGEST_QUEUE }),
   ],
   controllers: [CandleController],
   providers: [
@@ -43,6 +56,33 @@ import { SocketSessionModule } from '../auth/socket-session.module';
           : [massive, twelveData, oanda],
     },
     CandleService,
+    IngestionBudget,
+    {
+      // The job's own instance, writing through the background connection and
+      // without a registry, so it always takes the read-through path.
+      provide: CANDLE_INGESTOR,
+      inject: [
+        BACKGROUND_PRISMA,
+        CANDLE_PROVIDERS,
+        ProviderBudget,
+        IngestionBudget,
+      ],
+      useFactory: (
+        prisma: PrismaClient,
+        providers: CandleProvider[],
+        budget: ProviderBudget,
+        ingestionBudget: IngestionBudget,
+      ) =>
+        new CandleService(
+          prisma as PrismaService,
+          providers,
+          budget,
+          undefined,
+          ingestionBudget,
+        ),
+    },
+    ActiveSeries,
+    CandleIngestionProcessor,
     CandleLiveService,
     CandleGateway,
   ],
