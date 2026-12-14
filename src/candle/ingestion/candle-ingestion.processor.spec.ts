@@ -19,6 +19,7 @@ function fixture(
 ) {
   const budget = new ProviderBudget();
   const queue = {
+    setGlobalConcurrency: jest.fn().mockResolvedValue(1),
     upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
     removeJobScheduler: jest.fn().mockResolvedValue(true),
   };
@@ -117,6 +118,7 @@ describe('CandleIngestionProcessor', () => {
 
     await processor.onModuleInit();
 
+    expect(queue.setGlobalConcurrency).toHaveBeenCalledWith(1);
     expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
       'candle-sweep',
       { every: MINUTE },

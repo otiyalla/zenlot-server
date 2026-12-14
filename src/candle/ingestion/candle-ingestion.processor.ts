@@ -51,6 +51,7 @@ export class CandleIngestionProcessor
         await this.queue.removeJobScheduler(SCHEDULER_ID);
         return;
       }
+      await this.queue.setGlobalConcurrency(1);
       await this.queue.upsertJobScheduler(
         SCHEDULER_ID,
         { every: SWEEP_EVERY_MS },
