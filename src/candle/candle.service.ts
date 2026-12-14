@@ -986,8 +986,11 @@ export class CandleService {
 
     if (added.length) {
       const args = { data: added, skipDuplicates: true };
-      if (isolated) await this.prisma.candleProviderBar.createMany(args);
-      else await this.prisma.candle.createMany(args);
+      const inserted = isolated
+        ? await this.prisma.candleProviderBar.createMany(args)
+        : await this.prisma.candle.createMany(args);
+      // A concurrent insert after the read must not discard this refresh.
+      if (inserted && inserted.count < added.length) changed.push(...added);
     }
     if (changed.length) await this.updateCandles(changed, isolated);
   }
