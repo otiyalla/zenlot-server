@@ -159,6 +159,8 @@ export class JournalReminderService {
             journalReminders: true,
             journalRemindersEnabledAt: pref.journalRemindersEnabledAt,
             reminderHour: pref.reminderHour,
+            quietHoursStart: pref.quietHoursStart,
+            quietHoursEnd: pref.quietHoursEnd,
             user: { timezone },
             AND: [
               {

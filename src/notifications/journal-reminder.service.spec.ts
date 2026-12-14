@@ -68,6 +68,8 @@ describe('JournalReminderService', () => {
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
         reminderHour: 20,
+        quietHoursStart: null,
+        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
@@ -620,6 +622,8 @@ describe('JournalReminderService', () => {
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-20T00:00:00.000Z'),
         reminderHour: 20,
+        quietHoursStart: null,
+        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
@@ -1249,6 +1253,8 @@ describe('JournalReminderService', () => {
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
         reminderHour: 20,
+        quietHoursStart: null,
+        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
