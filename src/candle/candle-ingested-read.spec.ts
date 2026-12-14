@@ -1,3 +1,4 @@
+import { IngestionBudget } from './ingestion/ingestion-budget';
 import { CandleLiveService, CANDLE_REFRESH_MS } from './candle-live.service';
 import { CandleService } from './candle.service';
 import { ActiveSeries, RefreshState } from './ingestion/active-series';
@@ -72,7 +73,14 @@ function fixture(
     undefined,
     series as unknown as ActiveSeries,
   );
-  return { service, series, db, fetchCandles };
+  const makeIngestor = (
+    reserve: IngestionBudget['reserve'],
+    providers: CandleProvider[],
+  ) =>
+    new CandleService(db as never, providers, undefined, undefined, {
+      reserve,
+    } as IngestionBudget);
+  return { service, series, db, fetchCandles, provider, makeIngestor };
 }
 
 describe('reads with background ingestion', () => {
@@ -163,6 +171,47 @@ describe('reads with background ingestion', () => {
       thisBar - 3 * HOUR,
     );
     expect(db.candle.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves primary and fallback attempts independently, including a failed call', async () => {
+    const { provider, fetchCandles, makeIngestor } = fixture([], undefined);
+    const fallback = jest.fn().mockResolvedValue([]);
+    fetchCandles.mockRejectedValueOnce(new Error('provider unavailable'));
+    const reserve = jest
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const service = makeIngestor(reserve, [
+      provider,
+      { ...provider, source: 'twelvedata', fetchCandles: fallback },
+    ]);
+
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+
+    expect(reserve).toHaveBeenNthCalledWith(1, 'massive');
+    expect(reserve).toHaveBeenNthCalledWith(2, 'twelvedata');
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('does not settle a warm closed series when its budget reservation is denied', async () => {
+    const fridayClose = Date.UTC(2026, 11, 11, 22, 1);
+    jest.spyOn(Date, 'now').mockReturnValue(fridayClose);
+    const { provider, fetchCandles, makeIngestor } = fixture(
+      bars(fridayClose - 60_000),
+      undefined,
+    );
+    const reserve = jest
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    const service = makeIngestor(reserve, [provider]);
+
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+    expect(fetchCandles).not.toHaveBeenCalled();
+
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(true);
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
   });
 
   it('reports a refresh the provider could not serve', async () => {

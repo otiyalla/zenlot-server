@@ -1,3 +1,4 @@
+import { IngestionBudget } from './ingestion/ingestion-budget';
 import {
   BadRequestException,
   Inject,
@@ -142,6 +143,7 @@ export class CandleService {
     private readonly providers: CandleProvider[],
     private readonly budget: ProviderBudget = new ProviderBudget(),
     @Optional() private readonly series?: ActiveSeries,
+    @Optional() private readonly ingestionBudget?: IngestionBudget,
   ) {}
 
   /**
@@ -204,6 +206,25 @@ export class CandleService {
       const from = last
         ? Math.max(oldest, Math.min(last.ts - barMs, now - 3 * barMs))
         : oldest;
+      if (
+        this.ingestionBudget &&
+        (process.env.CANDLE_FAILOVER_ENABLED !== 'true' ||
+          isRegularlyClosed(pair, now))
+      ) {
+        // Background refresh must actually ask for the most recent bars.
+        // Normal chart gap detection can find nothing to fetch in a warm or
+        // closed window, but that doesn't settle the previous forming bar.
+        const result = await this.fetchFromProviders(
+          pair,
+          timeframe,
+          from,
+          now,
+          source,
+        );
+        if (!result) return false;
+        await this.saveCandles(pair, timeframe, result.candles, result.source);
+        return true;
+      }
       const series = await this.enqueue(
         pair,
         timeframe,
@@ -891,6 +912,12 @@ export class CandleService {
     for (const provider of this.providers) {
       if (source && provider.source !== source) continue;
       if (!provider.isConfigured() || !this.budget.canUse(provider.source)) {
+        continue;
+      }
+      if (
+        this.ingestionBudget &&
+        !(await this.ingestionBudget.reserve(provider.source))
+      ) {
         continue;
       }
       try {

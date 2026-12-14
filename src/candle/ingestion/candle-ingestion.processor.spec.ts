@@ -1,8 +1,6 @@
 import { Queue } from 'bullmq';
 import { CandleLiveService } from '../candle-live.service';
 import { CandleService } from '../candle.service';
-import { CandleProvider } from '../interface/candle.interface';
-import { ProviderBudget } from '../util/provider-budget';
 import { ActiveSeries, RefreshState, Series } from './active-series';
 import { CandleIngestionProcessor } from './candle-ingestion.processor';
 
@@ -17,14 +15,12 @@ function fixture(
   watched: Series[] = [],
   states: Record<string, RefreshState> = {},
 ) {
-  const budget = new ProviderBudget();
   const queue = {
     setGlobalConcurrency: jest.fn().mockResolvedValue(1),
     upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
     removeJobScheduler: jest.fn().mockResolvedValue(true),
   };
   const refreshSeries = jest.fn((_pair: string) => {
-    budget.recordSuccess('massive');
     return Promise.resolve(true);
   });
   const series = {
@@ -40,8 +36,6 @@ function fixture(
     { refreshSeries } as unknown as CandleService,
     series as unknown as ActiveSeries,
     live as unknown as CandleLiveService,
-    budget,
-    [{ source: 'massive', isConfigured: () => true } as CandleProvider],
   );
   return { processor, queue, refreshSeries, series, live };
 }
@@ -97,20 +91,6 @@ describe('CandleIngestionProcessor', () => {
     await processor.process();
 
     expect(refreshSeries).not.toHaveBeenCalled();
-  });
-
-  it('stops at the per-minute provider limit', async () => {
-    process.env.CANDLE_INGEST_CALLS_PER_MINUTE = '2';
-    const { processor, refreshSeries, series } = fixture([
-      s('EURUSD'),
-      s('GBPUSD'),
-      s('USDJPY'),
-    ]);
-
-    await processor.process();
-
-    expect(refreshSeries).toHaveBeenCalledTimes(2);
-    expect(series.markRefreshed).toHaveBeenCalledTimes(2);
   });
 
   it('schedules a sweep every minute when enabled', async () => {

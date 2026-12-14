@@ -4,16 +4,10 @@ import * as Sentry from '@sentry/nestjs';
 import { Queue } from 'bullmq';
 import { CandleLiveService } from '../candle-live.service';
 import { CandleService } from '../candle.service';
-import {
-  CANDLE_PROVIDERS,
-  CandleProvider,
-} from '../interface/candle.interface';
-import { ProviderBudget } from '../util/provider-budget';
 import { ActiveSeries, Series, seriesMember } from './active-series';
 import {
   CANDLE_INGEST_QUEUE,
   CANDLE_INGESTOR,
-  ingestCallsPerMinute,
   isBackgroundIngestionEnabled,
 } from './ingestion.config';
 import { isDue } from './schedule';
@@ -24,7 +18,7 @@ const SWEEP_EVERY_MS = 60_000;
 /**
  * Keeps active candle series warm so chart reads don't call providers. One
  * sweep job (concurrency 1) refreshes due series in turn, watched ones first,
- * and stops once the primary provider's per-minute budget is used up.
+ * and reserves the shared per-provider allowance before every upstream call.
  */
 @Processor(CANDLE_INGEST_QUEUE)
 export class CandleIngestionProcessor
@@ -38,8 +32,6 @@ export class CandleIngestionProcessor
     @Inject(CANDLE_INGESTOR) private readonly ingestor: CandleService,
     private readonly series: ActiveSeries,
     private readonly live: CandleLiveService,
-    private readonly budget: ProviderBudget,
-    @Inject(CANDLE_PROVIDERS) private readonly providers: CandleProvider[],
   ) {
     super();
   }
@@ -96,15 +88,7 @@ export class CandleIngestionProcessor
       (a, b) => Number(b.watched) - Number(a.watched) || a.last - b.last,
     );
 
-    const primary = this.providers.find((p) => p.isConfigured())?.source;
-    const limit = ingestCallsPerMinute();
-    for (const [index, item] of due.entries()) {
-      if (primary && this.budget.callsInLastMinute(primary) >= limit) {
-        this.logger.warn(
-          `Provider budget reached; ${due.length - index} series wait`,
-        );
-        break;
-      }
+    for (const item of due) {
       const { pair, timeframe } = item.series;
       const ok = await this.ingestor.refreshSeries(pair, timeframe);
       await this.series.markRefreshed(item.series, ok);

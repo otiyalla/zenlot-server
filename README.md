@@ -133,9 +133,10 @@ job keeps recently requested and subscribed series up to date and the request
 reads stored bars. A request still fetches history that was never stored.
 
 - Restart the server after changing the flag.
-- `CANDLE_INGEST_CALLS_PER_MINUTE` (default 5) stops a sweep once the primary
-  provider has had that many calls in the last minute. Set it to your plan's
-  limit. One series can use more than one call.
+- `CANDLE_INGEST_CALLS_PER_MINUTE` (default 5) caps background attempts per
+  provider account over a Redis-shared rolling minute. Fallback and failed
+  attempts count too; ordinary chart reads retain their existing policy.
+  If Redis is unavailable, background workers skip upstream calls.
 - Stored bars that are behind are returned with `stale: true`.
 - Job writes use `BACKGROUND_DATABASE_URL` when it is set.
 - The queue's worker holds one Redis connection even with the flag off.

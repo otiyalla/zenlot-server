@@ -1,3 +1,4 @@
+import { IngestionBudget } from './ingestion/ingestion-budget';
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
@@ -55,16 +56,30 @@ import { SocketSessionModule } from '../auth/socket-session.module';
           : [massive, twelveData, oanda],
     },
     CandleService,
+    IngestionBudget,
     {
       // The job's own instance, writing through the background connection and
       // without a registry, so it always takes the read-through path.
       provide: CANDLE_INGESTOR,
-      inject: [BACKGROUND_PRISMA, CANDLE_PROVIDERS, ProviderBudget],
+      inject: [
+        BACKGROUND_PRISMA,
+        CANDLE_PROVIDERS,
+        ProviderBudget,
+        IngestionBudget,
+      ],
       useFactory: (
         prisma: PrismaClient,
         providers: CandleProvider[],
         budget: ProviderBudget,
-      ) => new CandleService(prisma as PrismaService, providers, budget),
+        ingestionBudget: IngestionBudget,
+      ) =>
+        new CandleService(
+          prisma as PrismaService,
+          providers,
+          budget,
+          undefined,
+          ingestionBudget,
+        ),
     },
     ActiveSeries,
     CandleIngestionProcessor,
