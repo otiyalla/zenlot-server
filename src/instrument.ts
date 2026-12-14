@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 const Sentry = require('@sentry/nestjs');
 const { nodeProfilingIntegration } = require('@sentry/profiling-node');
+const {
+  isPrivateAuthRoute,
+  dropPrivateAuthEvent,
+} = require('./telemetry/private-auth-telemetry');
 
 function parseBoolean(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -33,7 +37,7 @@ const sendDefaultPii = parseBoolean(process.env.SENTRY_PII, !isProd);
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
   integrations: [
-    // Add our Profiling integration
+    Sentry.httpIntegration({ ignoreIncomingRequestBody: isPrivateAuthRoute }),
     Sentry.consoleLoggingIntegration({ levels: ['log', 'warn', 'error'] }),
     nodeProfilingIntegration(),
   ],
@@ -47,14 +51,6 @@ Sentry.init({
   profilesSampleRate,
   sendDefaultPii,
   enableLogs: true,
-  // Recovery requests can include passwords and both possession proofs.
-  // Drop these events and traces entirely, including in PII-enabled staging.
-  beforeSend(event) {
-    const url = String(event.request?.url ?? '');
-    return /(?:^|\/)auth\/account-recovery(?:\/|$)/.test(url) ? null : event;
-  },
-  beforeSendTransaction(event) {
-    const route = String(event.request?.url ?? event.transaction ?? '');
-    return /(?:^|\/)auth\/account-recovery(?:\/|$)/.test(route) ? null : event;
-  },
+  beforeSend: dropPrivateAuthEvent,
+  beforeSendTransaction: dropPrivateAuthEvent,
 });
