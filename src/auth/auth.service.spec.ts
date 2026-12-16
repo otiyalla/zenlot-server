@@ -135,6 +135,59 @@ describe('AuthService', () => {
     expect(service).toBeDefined();
   });
 
+  it('uses a non-identifying analytics bucket for a failed sign-in to an unknown email', async () => {
+    userService.validateUser.mockResolvedValue(null);
+    userService.findByEmail.mockResolvedValue(null);
+
+    await expect(
+      service.signin('TEST@example.com', 'test-password', '192.0.2.7'),
+    ).rejects.toThrow('User not found');
+
+    expect(analytics.trackAuthFailed.mock.calls).toEqual([
+      ['anonymous_auth_failure', 'signin', 'invalid_credentials'],
+    ]);
+  });
+
+  it('keeps the existing internal account ID for a failed sign-in to a known account', async () => {
+    userService.validateUser.mockResolvedValue(null);
+    userService.findByEmail.mockResolvedValue(user);
+    await expect(service.signin(user.email, 'test-password')).rejects.toThrow(
+      'User not found',
+    );
+    expect(analytics.trackAuthFailed.mock.calls).toEqual([
+      [user.id, 'signin', 'invalid_credentials'],
+    ]);
+  });
+
+  it('keeps the IP in the audit record only when token verification is rejected', async () => {
+    jest.spyOn(service, 'verifyToken').mockResolvedValue(null);
+    const ip = '192.0.2.7';
+    await expect(service.verify('bad-token', undefined, ip)).rejects.toThrow(
+      'Invalid token',
+    );
+    expect(analytics.trackAuthFailed.mock.calls).toEqual([
+      ['anonymous_auth_failure', 'verify', 'invalid_token'],
+    ]);
+    expect(auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'AUTH_VERIFY_FAILED',
+        ipAddress: ip,
+      }),
+    );
+  });
+
+  it('does not use the request IP for a failed refresh analytics event', async () => {
+    jest
+      .spyOn(service, 'verifyRefreshToken')
+      .mockRejectedValue(new UnauthorizedException('Invalid refresh token'));
+    await expect(
+      service.refreshTokens('bad-token', '192.0.2.7'),
+    ).rejects.toThrow('Invalid refresh token');
+    expect(analytics.trackAuthFailed.mock.calls).toEqual([
+      ['anonymous_auth_failure', 'refresh', 'invalid_refresh_token'],
+    ]);
+  });
+
   it('signs in and returns tokens', async () => {
     userService.validateUser.mockResolvedValue(user);
     jest
