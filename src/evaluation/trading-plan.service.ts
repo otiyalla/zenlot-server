@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { AnalyticsService } from '../analytics/analytics.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, tradingPlan } from '../../prisma/generated/prisma/client';
 import {
@@ -21,7 +22,10 @@ import { UpsertTradingPlanDto } from './dto/upsert-trading-plan.dto';
  */
 @Injectable()
 export class TradingPlanService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly analytics: AnalyticsService,
+  ) {}
 
   /** The user's current plan as the engine's domain shape, or null. */
   async getCurrentPlan(userId: string): Promise<TradingPlan | null> {
@@ -68,6 +72,12 @@ export class TradingPlanService {
         },
       });
     });
+
+    // Count the committed first version, not draft edits, failed writes, or
+    // subsequent saves from any device. No plan contents are sent.
+    if (created.version === 1) {
+      this.analytics.trackEvent('trading_plan_first_saved', userId);
+    }
 
     return this.toDomain(created);
   }
