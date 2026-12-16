@@ -109,9 +109,9 @@ export class QuoteGateway implements OnModuleInit, OnModuleDestroy {
         this.logger.log(
           `Client connected: ${socket.id} - Total connected: ${this.getConnectedClientsCount()}`,
         );
-        socket.on('disconnect', () => {
+        socket.on('disconnect', (reason: string) => {
           this.logger.log(
-            `Client disconnected: ${socket.id} - Total connected: ${this.getConnectedClientsCount()}`,
+            `Client disconnected: ${socket.id} - reason: ${reason} - Total connected: ${this.getConnectedClientsCount()}`,
           );
           this.clearSockets(socket);
         });
@@ -124,7 +124,11 @@ export class QuoteGateway implements OnModuleInit, OnModuleDestroy {
           this.clearSockets(socket);
         });
       } catch (error) {
-        this.logger.warn(`Socket auth/setup failed: ${socket.id}`);
+        this.logger.warn(
+          `Socket auth/setup failed: ${socket.id} - ${
+            error instanceof Error ? error.message : 'unknown error'
+          }`,
+        );
         Sentry.captureException(error, {
           extra: { socketId: socket.id, context: 'QuoteGateway.connection' },
         });

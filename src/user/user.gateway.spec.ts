@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { Namespace, Socket } from 'socket.io';
@@ -35,7 +36,9 @@ describe('UserGateway', () => {
         auth: handshake.auth ?? {},
         headers: handshake.headers ?? {},
       },
+      id: 'socket-1',
       join: jest.fn().mockResolvedValue(undefined),
+      once: jest.fn(),
       disconnect: jest.fn(),
     };
 
@@ -78,6 +81,48 @@ describe('UserGateway', () => {
 
   it('should be defined', () => {
     expect(gateway).toBeDefined();
+  });
+
+  describe('logging', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('logs the real rejection cause but still answers the client with a bare Unauthorized', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      jwtService.verifyAsync.mockRejectedValue(new Error('jwt expired'));
+
+      const { error } = await connect({
+        auth: { accessToken: 'secret-token' },
+      });
+
+      expect(error).toEqual(new Error('Unauthorized'));
+      expect(warn).toHaveBeenCalledWith(
+        'Socket auth rejected: socket-1 - jwt expired',
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+    });
+
+    it('logs the disconnect reason of an accepted socket', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: 'user-1',
+        authVersion: 3,
+      });
+
+      const { error, socket } = await connect({
+        auth: { accessToken: 'good-token' },
+      });
+      expect(error).toBeUndefined();
+
+      const [event, onDisconnect] = socket.once.mock.calls[0] as [
+        string,
+        (reason: string) => void,
+      ];
+      expect(event).toBe('disconnect');
+      onDisconnect('ping timeout');
+      expect(log).toHaveBeenCalledWith(
+        'Client disconnected: socket-1 - reason: ping timeout',
+      );
+    });
   });
 
   it('rejects a connection with no access token', async () => {
