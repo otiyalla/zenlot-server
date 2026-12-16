@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import {
   OnGatewayInit,
@@ -61,6 +62,8 @@ export interface UserUpdateEvent {
   namespace: 'user',
 })
 export class UserGateway implements OnGatewayInit {
+  private readonly logger = new Logger(UserGateway.name);
+
   @WebSocketServer()
   server: Namespace;
 
@@ -73,8 +76,27 @@ export class UserGateway implements OnGatewayInit {
   afterInit(server: Namespace): void {
     server.use((socket, next) => {
       void this.authenticate(socket as AuthenticatedSocket)
-        .then(() => next())
-        .catch(() => next(new Error('Unauthorized')));
+        .then(() => {
+          // Why sockets end (ping timeout, transport close, server namespace
+          // disconnect, ...) is the first thing needed to explain client
+          // reconnect storms.
+          socket.once('disconnect', (reason: string) => {
+            this.logger.log(
+              `Client disconnected: ${socket.id} - reason: ${reason}`,
+            );
+          });
+          next();
+        })
+        .catch((error: unknown) => {
+          // The client only ever sees a bare "Unauthorized"; keep the real
+          // cause (never the token) in the server log.
+          this.logger.warn(
+            `Socket auth rejected: ${socket.id} - ${
+              error instanceof Error ? error.message : 'unknown error'
+            }`,
+          );
+          next(new Error('Unauthorized'));
+        });
     });
   }
 

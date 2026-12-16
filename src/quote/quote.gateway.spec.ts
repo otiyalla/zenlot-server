@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Socket } from 'socket.io';
 import { QuoteGateway } from './quote.gateway';
@@ -89,5 +90,77 @@ describe('QuoteGateway', () => {
     await response;
 
     expect(client.emit).not.toHaveBeenCalled();
+  });
+
+  describe('connection logging', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    const startGateway = (verifyToken: jest.Mock) => {
+      let onConnection!: (socket: Socket) => Promise<void>;
+      const instance = new QuoteGateway(
+        {} as QuoteService,
+        { verifyToken } as unknown as AuthService,
+        {
+          register: jest.fn().mockReturnValue(true),
+        } as unknown as SocketSessionRegistry,
+      );
+      instance.server = {
+        setMaxListeners: jest.fn(),
+        on: jest.fn((_event: string, handler: typeof onConnection) => {
+          onConnection = handler;
+        }),
+      } as never;
+      instance.onModuleInit();
+      return (socket: unknown) => onConnection(socket as Socket);
+    };
+
+    const makeSocket = () => {
+      const handlers = new Map<string, (...args: unknown[]) => void>();
+      return {
+        handlers,
+        id: 'socket-1',
+        data: {},
+        disconnected: false,
+        rooms: new Set<string>(),
+        handshake: { auth: { accessToken: 'secret-token' }, headers: {} },
+        join: jest.fn().mockResolvedValue(undefined),
+        leave: jest.fn().mockResolvedValue(undefined),
+        disconnect: jest.fn(),
+        on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+          handlers.set(event, handler);
+        }),
+      };
+    };
+
+    it('logs why an accepted socket disconnected', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const connect = startGateway(
+        jest.fn().mockResolvedValue({ id: 'user-1', authVersion: 1 }),
+      );
+      const socket = makeSocket();
+
+      await connect(socket);
+      socket.handlers.get('disconnect')?.('transport close');
+
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('reason: transport close'),
+      );
+    });
+
+    it('logs the auth failure cause (not the token) and still disconnects the socket', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const connect = startGateway(
+        jest.fn().mockRejectedValue(new Error('jwt expired')),
+      );
+      const socket = makeSocket();
+
+      await connect(socket);
+
+      expect(warn).toHaveBeenCalledWith(
+        'Socket auth/setup failed: socket-1 - jwt expired',
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+    });
   });
 });
