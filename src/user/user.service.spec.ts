@@ -1,4 +1,6 @@
 import * as bcrypt from 'bcryptjs';
+import { ConflictException } from '@nestjs/common';
+import { Prisma } from '../../prisma/generated/prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getQueueToken } from '@nestjs/bullmq';
 import { InvalidPasswordResetTokenError, UserService } from './user.service';
@@ -9,6 +11,7 @@ import { EmailService } from '../email/email.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { CreateUserDto } from './dto/create-user.dto';
 
 describe('UserService', () => {
   let service: UserService;
@@ -611,6 +614,111 @@ describe('UserService', () => {
       expect.objectContaining({ action: 'ACCOUNT_DELETION_CANCELLED' }),
     );
   });
+  describe('create with an email that is already taken', () => {
+    const dto = {
+      fname: 'Jane',
+      lname: 'Doe',
+      email: 'jane@example.com',
+      password: 'secret123',
+      language: 'en',
+      accountCurrency: 'USD',
+    } as CreateUserDto;
+
+    // Stands in for the table and its case-sensitive unique index on email.
+    let rows: { id: string; email: string }[];
+
+    beforeEach(() => {
+      rows = [];
+      prisma.user.findFirst.mockImplementation(async ({ where }: any) => {
+        const wanted = where.email.equals.toLowerCase();
+        return rows.find((r) => r.email.toLowerCase() === wanted) ?? null;
+      });
+      prisma.user.create = jest.fn().mockImplementation(async ({ data }) => {
+        if (rows.some((r) => r.email === data.email)) {
+          throw new Prisma.PrismaClientKnownRequestError(
+            'Unique constraint failed on the fields: (`email`)',
+            { code: 'P2002', clientVersion: 'test' },
+          );
+        }
+        const row = { ...data, id: `user-${rows.length + 1}` };
+        rows.push(row);
+        return row;
+      });
+      analytics.identifyUser = jest.fn();
+      analytics.trackAccountCreated = jest.fn();
+      email.sendWelcomeEmail = jest.fn();
+    });
+
+    const expectConflict = async (promise: Promise<unknown>) => {
+      await expect(promise).rejects.toThrow(ConflictException);
+      await expect(promise).rejects.toThrow(
+        'User already exists with this email',
+      );
+    };
+
+    it('rejects a duplicate email without writing', async () => {
+      rows.push({ id: 'user-0', email: 'jane@example.com' });
+
+      await expectConflict(service.create(dto));
+
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it.each(['JANE@Example.COM', '  jane@example.com  '])(
+      'treats %j as the stored address',
+      async (variant) => {
+        rows.push({ id: 'user-0', email: 'jane@example.com' });
+
+        await expectConflict(service.create({ ...dto, email: variant }));
+
+        expect(prisma.user.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a case variant of a legacy mixed-case row', async () => {
+      rows.push({ id: 'user-0', email: 'Jane@Example.com' });
+
+      await expectConflict(service.create(dto));
+
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('stores and emails the normalized address', async () => {
+      await service.create({ ...dto, email: ' Jane@Example.COM ' });
+
+      expect(rows[0].email).toBe('jane@example.com');
+      expect(email.sendWelcomeEmail).toHaveBeenCalledWith(
+        'jane@example.com',
+        'Jane',
+        'Doe',
+        'en',
+      );
+    });
+
+    it('lets one of two concurrent signups win and gives the other a 409', async () => {
+      const first = service.create(dto);
+      const second = service.create({ ...dto, email: 'JANE@example.com' });
+
+      const results = await Promise.allSettled([first, second]);
+
+      // Both got past the lookup, so only the unique index could stop one.
+      expect(prisma.user.create).toHaveBeenCalledTimes(2);
+      expect(rows).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const [rejected] = results.filter((r) => r.status === 'rejected');
+      expect(rejected.reason).toBeInstanceOf(ConflictException);
+      expect(audit.log).toHaveBeenCalledTimes(1);
+      expect(email.sendWelcomeEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes other database errors through', async () => {
+      const failure = new Error('connection lost');
+      prisma.user.create.mockRejectedValue(failure);
+
+      await expect(service.create(dto)).rejects.toBe(failure);
+    });
+  });
+
   describe('email lookups are case-insensitive', () => {
     const stored = {
       id: 'user-1',
@@ -681,49 +789,22 @@ describe('UserService', () => {
   });
 
   it.each([undefined, 'America/Toronto'])(
-    'spends outstanding reset links in the same transaction as a recovery address change (%s)',
+    'rejects a direct recovery address change without updating anything (%s)',
     async (timezone) => {
-      const tx = {
-        $queryRaw: jest.fn().mockResolvedValue([{ email: 'Old@Example.com' }]),
-        user: {
-          findUniqueOrThrow: jest.fn().mockResolvedValue({ timezone: 'UTC' }),
-          findFirst: jest.fn().mockResolvedValue(null),
-          update: jest
-            .fn()
-            .mockResolvedValue({ id: 'user-1', email: 'new@example.com' }),
-        },
-        notificationPreference: {
-          findUnique: jest.fn().mockResolvedValue(null),
-        },
-        passwordResetToken: {
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        },
-      };
-      prisma.$transaction.mockImplementationOnce(
-        async (callback: (client: typeof tx) => Promise<unknown>) =>
-          callback(tx),
-      );
+      prisma.$queryRaw.mockResolvedValue([{ email: 'Old@Example.com' }]);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({ timezone: 'UTC' });
+      prisma.notificationPreference.findUnique.mockResolvedValue(null);
 
-      await service.update('user-1', {
-        email: 'New@Example.com',
-        timezone,
-      } as UpdateUserDto);
+      await expect(
+        service.update('user-1', {
+          email: 'New@Example.com',
+          timezone,
+        } as UpdateUserDto),
+      ).rejects.toThrow('Email changes require verification.');
 
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.user.update).not.toHaveBeenCalled();
       expect(prisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
-      expect(tx.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ email: 'new@example.com' }),
-        }),
-      );
-      expect(tx.passwordResetToken.updateMany).toHaveBeenCalledWith({
-        where: { userId: 'user-1', usedAt: null },
-        data: { usedAt: expect.any(Date) },
-      });
-      expect(tx.user.update.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.passwordResetToken.updateMany.mock.invocationCallOrder[0],
-      );
+      expect(userGateway.emitUserUpdate).not.toHaveBeenCalled();
     },
   );
 
@@ -736,11 +817,12 @@ describe('UserService', () => {
 
     await service.update('user-1', {
       email: 'legacy@example.com',
+      fname: 'Updated',
     } as UpdateUserDto);
 
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ email: 'Legacy@Example.com' }),
+        data: { fname: 'Updated', updatedAt: expect.any(Date) },
       }),
     );
     expect(prisma.user.findFirst).not.toHaveBeenCalled();

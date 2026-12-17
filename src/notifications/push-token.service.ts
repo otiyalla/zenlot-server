@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Expo } from 'expo-server-sdk';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
-import { pushToken } from '../../prisma/generated/prisma/client';
+import { PrismaClient, pushToken } from '../../prisma/generated/prisma/client';
 import { RegisterPushTokenDto } from './dto/register-push-token.dto';
 
 @Injectable()
@@ -79,17 +79,23 @@ export class PushTokenService {
   }
 
   /** All enabled tokens for a user. */
-  async getEnabledTokens(userId: string): Promise<pushToken[]> {
-    return this.prisma.pushToken.findMany({
+  async getEnabledTokens(
+    userId: string,
+    db: PrismaClient = this.prisma,
+  ): Promise<pushToken[]> {
+    return db.pushToken.findMany({
       where: { userId, enabled: true },
     });
   }
 
   /** Marks a token as touched after a successful send. Best-effort. */
-  async markUsed(tokens: string[]): Promise<void> {
+  async markUsed(
+    tokens: string[],
+    db: PrismaClient = this.prisma,
+  ): Promise<void> {
     if (tokens.length === 0) return;
     try {
-      await this.prisma.pushToken.updateMany({
+      await db.pushToken.updateMany({
         where: { token: { in: tokens } },
         data: { lastUsedAt: new Date() },
       });
@@ -106,10 +112,14 @@ export class PushTokenService {
    * We disable rather than delete so the row is available for diagnostics and so
    * a later re-register cleanly re-enables it. Best-effort.
    */
-  async disableTokens(tokens: string[], reason: string): Promise<void> {
+  async disableTokens(
+    tokens: string[],
+    reason: string,
+    db: PrismaClient = this.prisma,
+  ): Promise<void> {
     if (tokens.length === 0) return;
     try {
-      await this.prisma.pushToken.updateMany({
+      await db.pushToken.updateMany({
         where: { token: { in: tokens } },
         data: { enabled: false, lastError: reason, lastErrorAt: new Date() },
       });
