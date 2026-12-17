@@ -173,6 +173,8 @@ model user {
   togglePipValue               Boolean                 @default(false)
   refreshTokens                RefreshToken[]
   passwordResetTokens          PasswordResetToken[]
+  emailChange                  AccountEmailChange?
+  emailChangeRate              AccountEmailChangeRate?
   auditLogs                    auditLog[]
   riskProfile                  riskProfile?
   drawdownState                drawdownState?
@@ -289,6 +291,34 @@ model PasswordResetToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+  @@index([expiresAt])
+}
+
+/// Short-lived, account- and session-version-bound confirmation challenge.
+model AccountEmailChange {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  oldEmail    String   @db.VarChar(256)
+  newEmail    String   @db.VarChar(256)
+  authVersion Int
+  codeDigest  String
+  attempts    Int      @default(0)
+  requestedAt DateTime
+  expiresAt   DateTime
+  requestIp   String?  @db.VarChar(45)
+  location    String?  @db.VarChar(200)
+
+  @@index([expiresAt])
+}
+
+/// Shared per-account password challenge throttle, including invalid requests.
+model AccountEmailChangeRate {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startsAt    DateTime
+  attempts    Int
+  expiresAt   DateTime
+
   @@index([expiresAt])
 }
 
