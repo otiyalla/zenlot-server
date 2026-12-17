@@ -5,6 +5,7 @@ import { EmailService } from './email.service';
 describe('EmailService', () => {
   let service: EmailService;
   let configService: ConfigService;
+  let getConfig: jest.Mock<string | undefined, [string]>;
   let transport: { send: jest.Mock };
 
   beforeEach(() => {
@@ -14,14 +15,13 @@ describe('EmailService', () => {
       FEEDBACK_EMAIL_RECIPIENT: 'feedback@zenlot.app',
     };
 
-    configService = {
-      get: jest.fn((key: string) => {
-        if (key in configValues) {
-          return configValues[key as keyof typeof configValues];
-        }
-        return undefined;
-      }),
-    } as unknown as ConfigService;
+    getConfig = jest.fn((key: string) => {
+      if (key in configValues) {
+        return configValues[key as keyof typeof configValues];
+      }
+      return undefined;
+    });
+    configService = { get: getConfig } as unknown as ConfigService;
 
     transport = {
       send: jest.fn().mockResolvedValue(undefined),
@@ -29,6 +29,65 @@ describe('EmailService', () => {
 
     service = new EmailService(configService, transport);
   });
+
+  it.each([
+    ['en', 'Profile → Recovery code'],
+    ['fr-CA', 'Profil → Code de récupération'],
+    ['es-MX', 'Perfil → Código de recuperación'],
+  ])(
+    'adds just a localized recovery setup tip to the welcome message (%s)',
+    async (language, tip) => {
+      getConfig.mockImplementation(
+        (key: string) =>
+          ({
+            EMAIL_FROM: 'noreply@example.test',
+            ACCOUNT_RECOVERY_ENABLED: 'true',
+            ACCOUNT_RECOVERY_SECRET: 'a'.repeat(64),
+          })[key],
+      );
+
+      const success = await service.sendWelcomeEmail(
+        'user@example.test',
+        'Test',
+        'User',
+        language,
+      );
+
+      expect(success).toBe(true);
+      expect(transport.send).toHaveBeenCalledTimes(1);
+      const { html } = transport.send.mock.calls[0][0] as { html: string };
+      expect(html.split(tip)).toHaveLength(2);
+      expect(html).not.toContain('a'.repeat(64));
+    },
+  );
+
+  it.each([
+    ['false', 'a'.repeat(64)],
+    ['true', 'invalid-key'],
+    ['true', undefined],
+  ])(
+    'omits recovery guidance when the signup deployment is not ready (%s)',
+    async (enabled, secret) => {
+      getConfig.mockImplementation(
+        (key: string) =>
+          ({
+            EMAIL_FROM: 'noreply@example.test',
+            ACCOUNT_RECOVERY_ENABLED: enabled,
+            ACCOUNT_RECOVERY_SECRET: secret,
+          })[key],
+      );
+      const success = await service.sendWelcomeEmail(
+        'user@example.test',
+        'Test',
+        'User',
+        'en',
+      );
+      expect(success).toBe(true);
+      expect(transport.send.mock.calls[0][0].html).not.toContain(
+        'Profile → Recovery code',
+      );
+    },
+  );
 
   it('sendWelcomeEmail sends English content for en language', async () => {
     const result = await service.sendWelcomeEmail(

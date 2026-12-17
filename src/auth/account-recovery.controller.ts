@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   Header,
   HttpCode,
   HttpException,
@@ -82,6 +83,19 @@ export class AccountRecoveryController {
     private readonly recovery: AccountRecoveryService,
     private readonly emailChange: EmailChangeService,
   ) {}
+
+  @Get('status')
+  @Header('Cache-Control', 'no-store')
+  setupStatus(@Request() req: AuthenticatedRequest) {
+    return this.safely(() => this.recovery.setupStatus(req.user));
+  }
+
+  @Post('setup-prompt/dismiss')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  dismissSetupPrompt(@Request() req: AuthenticatedRequest) {
+    return this.safely(() => this.recovery.dismissSetupPrompt(req.user));
+  }
 
   @Post('enroll/prepare')
   @Header('Cache-Control', 'no-store')

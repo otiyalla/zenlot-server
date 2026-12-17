@@ -5,6 +5,16 @@ code who cannot sign in. It does not let an operator directly edit a login.
 
 ## Enrollment
 
+New and existing traders can find Recovery code directly in Profile. On the
+first eligible sign-in, the app may offer optional setup if no active recovery
+code exists and this account has not already dismissed the prompt. Choosing
+either setup or Not now records a dismissal for that account across devices.
+It never blocks onboarding or trading.
+
+Signup welcome emails mention setup only when recovery is enabled and
+configured. Verification emails are unchanged; there is no bulk email to
+existing traders.
+
 Enrollment requires a verified current sign-in address. A signed-in trader
 whose inbox is not verified first requests a code using their current
 password, then confirms the six-digit code sent to the stored address.
@@ -61,7 +71,8 @@ are revoked. The case and saved code are consumed, and the user can enroll again
 ## Deployment and sign-off
 
 - Depends on verified email change and its migration. Apply the additive
-  recovery migration before enabling routes. Default is disabled; configure
+  recovery migrations (including the setup preference table) before enabling
+  routes. Enable only after the matching client is available. Default is disabled; configure
   `ACCOUNT_RECOVERY_ENABLED=true` only on the selected environment.
 - Generate a dedicated secret with `openssl rand -hex 32` and inject it via
   managed secrets, shared by all replicas in that environment. Never print,

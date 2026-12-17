@@ -178,6 +178,7 @@ model user {
   accountRecoveryCode          AccountRecoveryCode?
   accountRecoveryCase          AccountRecoveryCase?
   accountRecoveryCodeCandidate AccountRecoveryCodeCandidate?
+  recoverySetupPrompt          RecoverySetupPrompt?
   auditLogs                    auditLog[]
   riskProfile                  riskProfile?
   drawdownState                drawdownState?
@@ -577,6 +578,13 @@ model behavioralReport {
   generatedAt    DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Per-account opt-out from the one-time recovery setup guidance.
+model RecoverySetupPrompt {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  dismissedAt DateTime @default(now())
 }
 
 model AccountRecoveryCode {

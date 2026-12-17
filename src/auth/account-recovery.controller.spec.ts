@@ -29,6 +29,8 @@ describe('Account recovery HTTP contract', () => {
     newPassword: 'Replacement1!',
   };
   const service = {
+    setupStatus: jest.fn(),
+    dismissSetupPrompt: jest.fn(),
     open: jest.fn(),
     prepareEnrollment: jest.fn(),
     activateEnrollment: jest.fn(),
@@ -67,6 +69,12 @@ describe('Account recovery HTTP contract', () => {
     jest.resetAllMocks();
     verifyToken.mockResolvedValue(actor);
     getRequestMetadata.mockReturnValue({ ip: '192.0.2.10' });
+    service.setupStatus.mockResolvedValue({
+      available: true,
+      hasActiveCode: false,
+      shouldPrompt: true,
+    });
+    service.dismissSetupPrompt.mockResolvedValue({ success: true });
     service.open.mockResolvedValue({ caseId: proof.caseId });
     service.prepareEnrollment.mockResolvedValue({
       recoveryCode: proof.recoveryCode,
@@ -83,6 +91,38 @@ describe('Account recovery HTTP contract', () => {
       payload,
       headers: signIn ? { accesstoken: 'fixture-access' } : {},
     });
+
+  it('requires auth for status and dismissal and uses only the signed-in actor', async () => {
+    const url = '/auth/account-recovery/status';
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect((await post('setup-prompt/dismiss', {})).statusCode).toBe(401);
+    expect(service.setupStatus).not.toHaveBeenCalled();
+    expect(service.dismissSetupPrompt).not.toHaveBeenCalled();
+
+    const status = await app.inject({
+      method: 'GET',
+      url: `${url}?userId=${open.userId}`,
+      headers: { accesstoken: 'fixture-access' },
+    });
+    expect(status.statusCode).toBe(200);
+    expect(status.headers['cache-control']).toBe('no-store');
+    expect(status.json()).toEqual({
+      available: true,
+      hasActiveCode: false,
+      shouldPrompt: true,
+    });
+    expect(service.setupStatus).toHaveBeenCalledWith(actor);
+
+    const dismissed = await post(
+      'setup-prompt/dismiss',
+      { userId: open.userId },
+      true,
+    );
+    expect(dismissed.statusCode).toBe(200);
+    expect(dismissed.headers['cache-control']).toBe('no-store');
+    expect(dismissed.json()).toEqual({ success: true });
+    expect(service.dismissSetupPrompt).toHaveBeenCalledWith(actor);
+  });
 
   it('requires auth for both opening cases and enrolling a code', async () => {
     expect((await post('open', open)).statusCode).toBe(401);

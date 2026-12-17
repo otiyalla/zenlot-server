@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { ConfigService } from '@nestjs/config';
+import { isAccountRecoveryAvailable } from '../auth/account-recovery-config';
 import {
   EMAIL_TRANSPORT,
   EmailTransport,
@@ -324,6 +325,7 @@ export class EmailService {
         language,
         supportEmail,
         ctaUrl: this.buildAppLink(WELCOME_APP_PATH),
+        mentionRecovery: isAccountRecoveryAvailable(this.configService),
       });
 
       const emailOptions: EmailMessage = {
