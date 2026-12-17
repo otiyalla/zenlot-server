@@ -1,10 +1,22 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
+import type { Event } from '@sentry/nestjs';
+
 const Sentry = require('@sentry/nestjs');
 const { nodeProfilingIntegration } = require('@sentry/profiling-node');
+const {
+  hasProviderKeyInUrl,
+  isTradeDateRangeUrl,
+  redactSensitiveRequestData,
+} = require('./telemetry/request-privacy');
 const {
   isPrivateAuthRoute,
   dropPrivateAuthEvent,
 } = require('./telemetry/private-auth-telemetry');
+
+function filterTelemetry<T extends Event>(event: T): T | null {
+  const permitted = dropPrivateAuthEvent(event);
+  return permitted === null ? null : redactSensitiveRequestData(permitted);
+}
 
 function parseBoolean(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -37,7 +49,12 @@ const sendDefaultPii = parseBoolean(process.env.SENTRY_PII, !isProd);
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
   integrations: [
-    Sentry.httpIntegration({ ignoreIncomingRequestBody: isPrivateAuthRoute }),
+    // Preserve other HTTP tracing without recording provider credentials or private history filters.
+    Sentry.httpIntegration({
+      ignoreOutgoingRequests: hasProviderKeyInUrl,
+      ignoreIncomingRequests: isTradeDateRangeUrl,
+      ignoreIncomingRequestBody: isPrivateAuthRoute,
+    }),
     Sentry.consoleLoggingIntegration({ levels: ['log', 'warn', 'error'] }),
     nodeProfilingIntegration(),
   ],
@@ -51,6 +68,6 @@ Sentry.init({
   profilesSampleRate,
   sendDefaultPii,
   enableLogs: true,
-  beforeSend: dropPrivateAuthEvent,
-  beforeSendTransaction: dropPrivateAuthEvent,
+  beforeSend: filterTelemetry,
+  beforeSendTransaction: filterTelemetry,
 });
