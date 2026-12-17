@@ -18,6 +18,7 @@ import {
   EmailChangeDetails,
 } from './templates/email-change.template';
 import { escapeHtml, toHtmlName } from './templates/name.util';
+import { buildCurrentEmailVerificationCode } from './templates/current-email-verification.template';
 
 // App route (expo-router) that redeems a password-reset token.
 export const PASSWORD_RESET_APP_PATH = 'newpassword';
@@ -382,6 +383,28 @@ export class EmailService {
       Sentry.captureException(error, {
         extra: { context: 'sendPasswordResetLinkEmail' },
       });
+      return false;
+    }
+  }
+
+  async sendCurrentEmailVerificationCode(
+    to: string,
+    code: string,
+    language: string,
+    expiresInMinutes: number,
+  ): Promise<boolean> {
+    try {
+      const template = buildCurrentEmailVerificationCode(
+        code,
+        language,
+        expiresInMinutes,
+      );
+      await this.transport.send({ from: this.getFromEmail(), to, ...template });
+      return true;
+    } catch {
+      this.logger.warn(
+        'Current-email verification message was not accepted for delivery',
+      );
       return false;
     }
   }
