@@ -14,6 +14,10 @@ import {
   RECOVERY_PASSWORD_PATTERN,
 } from './account-recovery-password';
 import { ConfigService } from '@nestjs/config';
+import {
+  accountRecoveryKeyIsValid,
+  isAccountRecoveryAvailable,
+} from './account-recovery-config';
 import { isUUID } from 'class-validator';
 import * as bcrypt from 'bcryptjs';
 import {
@@ -37,6 +41,11 @@ const CANDIDATE_MILLISECONDS = 15 * 60_000;
 const CHALLENGE_DELIVERY_LEASE_MS = 90_000;
 const MAX_ATTEMPTS = 5;
 const success = { success: true } as const;
+const unavailableStatus = {
+  available: false,
+  hasActiveCode: false,
+  shouldPrompt: false,
+} as const;
 type Session = { id: string; authVersion: number };
 type User = {
   id: string;
@@ -59,6 +68,53 @@ export class AccountRecoveryService {
     private readonly email: EmailService,
     private readonly sockets: SocketSessionRegistry,
   ) {}
+
+  async setupStatus(session: Session) {
+    // Disabled or unconfigured deployments do not depend on the new table.
+    if (!isAccountRecoveryAvailable(this.config)) return unavailableStatus;
+    const user = await this.prisma.user.findUnique({
+      where: { id: session.id },
+      select: {
+        role: true,
+        deletedAt: true,
+        authVersion: true,
+        accountRecoveryCode: { select: { userId: true } },
+        recoverySetupPrompt: { select: { userId: true } },
+      },
+    });
+    if (
+      !user ||
+      user.deletedAt ||
+      user.authVersion !== session.authVersion ||
+      user.role !== 'trader'
+    ) {
+      return unavailableStatus;
+    }
+
+    // A prepared candidate is not active. Unverified traders may still begin
+    // setup; that flow guides them through current-inbox verification.
+    const hasActiveCode = !!user.accountRecoveryCode;
+    return {
+      available: true,
+      hasActiveCode,
+      shouldPrompt: !hasActiveCode && !user.recoverySetupPrompt,
+    };
+  }
+
+  async dismissSetupPrompt(session: Session) {
+    this.feature();
+    return this.prisma.$transaction(async (tx) => {
+      const user = await this.lockUser(tx, session.id);
+      this.requireSession(user, session);
+      if (user.role !== 'trader') throw new ForbiddenException();
+      await tx.recoverySetupPrompt.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id },
+        update: {},
+      });
+      return success;
+    });
+  }
 
   // Generate in-app only. Never email it, return it from a read API, or store
   // it in plaintext. The JWT signing key is not used as the recovery digest key.
@@ -605,7 +661,7 @@ export class AccountRecoveryService {
 
   private key() {
     const key = this.config.get<string>('ACCOUNT_RECOVERY_SECRET');
-    if (!key || !/^[a-f0-9]{64}$/i.test(key))
+    if (!accountRecoveryKeyIsValid(key))
       throw new ServiceUnavailableException(
         'Account recovery is temporarily unavailable.',
       );

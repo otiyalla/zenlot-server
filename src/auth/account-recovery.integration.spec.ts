@@ -94,6 +94,65 @@ integration('verified recovery with disposable PostgreSQL', () => {
     };
   }
 
+  it('keeps prompt dismissal account-scoped and distinguishes candidate from active codes', async () => {
+    const first = await setup();
+    const second = await setup();
+    await db.user.update({
+      where: { id: second.trader.id },
+      data: { emailVerified: false },
+    });
+
+    const status = {
+      available: true,
+      hasActiveCode: false,
+      shouldPrompt: true,
+    };
+    await expect(first.service.setupStatus(first.trader)).resolves.toEqual(
+      status,
+    );
+    await expect(first.service.setupStatus(second.trader)).resolves.toEqual(
+      status,
+    );
+    await expect(first.service.setupStatus(first.admin)).resolves.toEqual({
+      available: false,
+      hasActiveCode: false,
+      shouldPrompt: false,
+    });
+
+    const { recoveryCode } = await first.prepare();
+    await expect(first.service.setupStatus(first.trader)).resolves.toEqual(
+      status,
+    );
+    await first.service.dismissSetupPrompt(second.trader);
+    await first.service.dismissSetupPrompt(second.trader);
+    expect(
+      await db.recoverySetupPrompt.count({
+        where: { userId: second.trader.id },
+      }),
+    ).toBe(1);
+    await expect(first.service.setupStatus(second.trader)).resolves.toEqual({
+      ...status,
+      shouldPrompt: false,
+    });
+    await expect(first.service.setupStatus(first.trader)).resolves.toEqual(
+      status,
+    );
+
+    await first.activate(recoveryCode);
+    await expect(first.service.setupStatus(first.trader)).resolves.toEqual({
+      available: true,
+      hasActiveCode: true,
+      shouldPrompt: false,
+    });
+
+    await db.user.delete({ where: { id: second.trader.id } });
+    expect(
+      await db.recoverySetupPrompt.count({
+        where: { userId: second.trader.id },
+      }),
+    ).toBe(0);
+  });
+
   it('fails closed unless enabled and scoped; no code, no case; no case, no mail', async () => {
     const f = await setup();
     f.config.set('ACCOUNT_RECOVERY_ENABLED', 'false');
