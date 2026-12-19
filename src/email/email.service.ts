@@ -18,8 +18,54 @@ import {
   buildEmailChangedNotice,
   EmailChangeDetails,
 } from './templates/email-change.template';
+import { resolveSupportedEmailLanguage } from './templates/language.util';
 import { escapeHtml, toHtmlName } from './templates/name.util';
 import { buildCurrentEmailVerificationCode } from './templates/current-email-verification.template';
+
+const SIGNUP_VERIFICATION_COPY = {
+  en: {
+    subject: 'Verify Your Zenlot Email Address',
+    heading: 'Verify Your Email',
+    greeting: 'Hi',
+    intro:
+      'Welcome to Zenlot! To complete your registration, please verify your email address.',
+    label: 'Your verification code:',
+    or: 'OR',
+    button: 'Verify My Email',
+    expiry: 'This code and link will expire in <strong>24 hours</strong>.',
+    ignore:
+      'If you didn’t sign up for Zenlot, just ignore this email — no action is needed.',
+  },
+  fr: {
+    subject: 'Vérifiez votre adresse e-mail Zenlot',
+    heading: 'Vérifiez votre adresse e-mail',
+    greeting: 'Bonjour',
+    intro:
+      'Bienvenue sur Zenlot ! Vérifiez votre adresse e-mail pour terminer votre inscription.',
+    label: 'Votre code de vérification :',
+    or: 'OU',
+    button: 'Vérifier mon adresse e-mail',
+    expiry: 'Ce code et ce lien expirent dans <strong>24 heures</strong>.',
+    ignore:
+      'Si vous ne vous êtes pas inscrit à Zenlot, ignorez cet e-mail. Aucune action n’est nécessaire.',
+  },
+  es: {
+    subject: 'Verifica tu correo electrónico de Zenlot',
+    heading: 'Verifica tu correo electrónico',
+    greeting: 'Hola',
+    intro:
+      'Te damos la bienvenida a Zenlot. Verifica tu correo electrónico para completar el registro.',
+    label: 'Tu código de verificación:',
+    or: 'O',
+    button: 'Verificar mi correo electrónico',
+    expiry: 'Este código y el enlace caducan en <strong>24 horas</strong>.',
+    ignore:
+      'Si no te registraste en Zenlot, ignora este correo. No tienes que hacer nada.',
+  },
+} as const;
+
+const DEFAULT_WELCOME_HERO_URL =
+  'https://pub-61217234bef24505baffb476955a8686.r2.dev/zenlot_welcome_hero_v2.gif';
 
 // App route (expo-router) that redeems a password-reset token.
 export const PASSWORD_RESET_APP_PATH = 'newpassword';
@@ -145,22 +191,25 @@ export class EmailService {
     }
   }
 
-  //TODO: Verify implementation of send verification email to ensure it works as expected
+  // Legacy sender; not wired into signup.
   async sendVerificationEmail(
     email: string,
     verificationCode: string,
     userName: string,
+    language?: string,
   ): Promise<boolean> {
     try {
       const appUrl =
         this.configService.get<string>('APP_URL') || 'https://zenlot.app';
-      const verificationLink = `${appUrl}/verify-email?code=${verificationCode}`;
+      const locale = resolveSupportedEmailLanguage(language);
+      const copy = SIGNUP_VERIFICATION_COPY[locale];
+      const verificationLink = `${appUrl}/verify-email?code=${encodeURIComponent(verificationCode)}`;
 
       const emailBody = `
         <!-- Header -->
           <div style="background-color:#f7f9fc; padding:20px; text-align:center; border-radius:8px;">
             <h2 style="font-family:Arial, sans-serif; color:#333333; margin:0;">
-              📧 Verify Your Email
+              📧 ${copy.heading}
             </h2>
           </div>
 
@@ -168,15 +217,15 @@ export class EmailService {
           <div style="background-color:#ffffff; padding:24px; border-radius:8px; font-family:Arial, sans-serif; color:#444444; margin-top:16px;">
 
             <p style="font-size:16px; margin:0;">
-              Hi <strong>${toHtmlName(userName)}</strong>,
+              ${copy.greeting} <strong>${toHtmlName(userName)}</strong>,
             </p>
 
             <p style="font-size:16px; margin-top:12px;">
-              Welcome to Zenlot! To complete your registration, please verify your email address.
+              ${copy.intro}
             </p>
 
             <p style="font-size:18px; font-weight:bold; text-align:center; margin:20px 0;">
-              Your verification code:
+              ${copy.label}
             </p>
 
             <div style="text-align:center;">
@@ -190,16 +239,16 @@ export class EmailService {
                 border-radius:6px;
                 letter-spacing:2px;
               ">
-                ${verificationCode}
+                ${escapeHtml(verificationCode)}
               </span>
             </div>
 
             <p style="font-size:16px; text-align:center; margin:20px 0;">
-              — OR —
+              — ${copy.or} —
             </p>
 
             <div style="text-align:center; margin-bottom:20px;">
-              <a href="${verificationLink}" style="
+              <a href="${escapeHtml(verificationLink)}" style="
                 display:inline-block;
                 background-color:#1A73E8;
                 color:#ffffff;
@@ -209,18 +258,18 @@ export class EmailService {
                 font-weight:bold;
                 text-decoration:none;
               ">
-                Verify My Email
+                ${copy.button}
               </a>
             </div>
 
             <p style="font-size:14px; color:#888888;">
-              This code and link will expire in <strong>24 hours</strong>.
+              ${copy.expiry}
             </p>
 
             <hr style="border:none; border-top:1px solid #E0E0E0; margin:24px 0;" />
 
             <p style="font-size:14px; color:#888888;">
-              If you didn’t sign up for Zenlot, just ignore this email — no action is needed.
+              ${copy.ignore}
             </p>
 
           </div>
@@ -230,7 +279,7 @@ export class EmailService {
         from: this.getFromEmail(),
         to: email,
         replyTo: this.getNoReplyEmail(),
-        subject: 'Verify Your Zenlot Email Address',
+        subject: copy.subject,
         html: emailBody,
       };
       await this.transport.send(emailOptions);
@@ -333,6 +382,9 @@ export class EmailService {
         language,
         supportEmail,
         ctaUrl: this.buildAppLink(WELCOME_APP_PATH),
+        heroImageUrl:
+          this.configService.get<string>('WELCOME_HERO_URL') ??
+          DEFAULT_WELCOME_HERO_URL,
         mentionRecovery: isAccountRecoveryAvailable(this.configService),
       });
 

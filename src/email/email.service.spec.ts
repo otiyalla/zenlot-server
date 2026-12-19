@@ -130,6 +130,53 @@ describe('EmailService', () => {
   });
 
   it.each([
+    ['en-CA', 'Verify Your Zenlot Email Address', 'Verify My Email'],
+    [
+      'fr-CA',
+      'Vérifiez votre adresse e-mail Zenlot',
+      'Vérifier mon adresse e-mail',
+    ],
+    [
+      'es-MX',
+      'Verifica tu correo electrónico de Zenlot',
+      'Verificar mi correo electrónico',
+    ],
+    ['de-DE', 'Verify Your Zenlot Email Address', 'Verify My Email'],
+  ])(
+    'localizes the legacy verification subject and body for %s',
+    async (language, subject, button) => {
+      const ok = await service.sendVerificationEmail(
+        'trader@example.test',
+        '<tag>&',
+        'Alex',
+        language,
+      );
+      expect(ok).toBe(true);
+      const message = transport.send.mock.calls[0][0] as EmailMessage;
+      expect(message.subject).toBe(subject);
+      expect(message.html).toContain(button);
+      expect(message.html).toContain('&lt;tag&gt;&amp;');
+      expect(message.html).toContain('code=%3Ctag%3E%26');
+      expect(message.html).not.toContain('<tag>');
+    },
+  );
+
+  it('uses the verified hosted welcome hero by default', async () => {
+    expect(
+      await service.sendWelcomeEmail(
+        'trader@example.test',
+        'Alex',
+        'Trader',
+        'en',
+      ),
+    ).toBe(true);
+    const message = transport.send.mock.calls[0][0] as EmailMessage;
+    expect(message.html).toContain(
+      'src="https://pub-61217234bef24505baffb476955a8686.r2.dev/zenlot_welcome_hero_v2.gif"',
+    );
+  });
+
+  it.each([
     ['en', 'Profile → Security → Recovery code'],
     ['fr-CA', 'Profil → Sécurité → Code de récupération'],
     ['es-MX', 'Perfil → Seguridad → Código de recuperación'],

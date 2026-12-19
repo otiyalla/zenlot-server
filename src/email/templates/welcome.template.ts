@@ -10,6 +10,25 @@ import { escapeHtml, toHtmlName, toPlainName } from './name.util';
 
 const INSTAGRAM_URL = 'https://www.instagram.com/zenlot_app/';
 
+const heroAlt = {
+  en: 'Check your trading plan, set your risk, and review the trade.',
+  fr: 'Vérifiez votre plan de trading, définissez votre risque et analysez votre trade.',
+  es: 'Revisa tu plan de trading, define tu riesgo y repasa la operación.',
+} as const;
+
+const resolveHeroImageUrl = (value?: string): string | undefined => {
+  if (!value?.trim()) return undefined;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.username || url.password) {
+      return undefined;
+    }
+    return url.href;
+  } catch {
+    return undefined;
+  }
+};
+
 type BuildWelcomeTemplateParams = {
   fname: string;
   language: string;
@@ -17,6 +36,7 @@ type BuildWelcomeTemplateParams = {
   /** Destination for the primary call-to-action button (the app entry point). */
   ctaUrl: string;
   mentionRecovery?: boolean;
+  heroImageUrl?: string;
 };
 
 type WelcomeTemplate = {
@@ -31,6 +51,7 @@ export const buildWelcomeTemplate = ({
   supportEmail,
   ctaUrl,
   mentionRecovery = false,
+  heroImageUrl,
 }: BuildWelcomeTemplateParams): WelcomeTemplate => {
   const supportedLanguage = resolveSupportedEmailLanguage(language);
 
@@ -128,6 +149,7 @@ export const buildWelcomeTemplate = ({
   const copy = copyByLanguage[supportedLanguage];
 
   const safeSupport = escapeHtml(supportEmail);
+  const heroUrl = resolveHeroImageUrl(heroImageUrl);
   const html = renderCustomerEmail(
     supportedLanguage,
     'welcome',
@@ -135,6 +157,9 @@ export const buildWelcomeTemplate = ({
     copy.heading,
     [
       emailParagraph(copy.intro),
+      heroUrl
+        ? `<p style="margin:0 0 17px;"><img src="${escapeHtml(heroUrl)}" alt="${escapeHtml(heroAlt[supportedLanguage])}" width="100%" style="display:block;width:100%;max-width:514px;height:auto;border:0;border-radius:10px;"></p>`
+        : '',
       emailPanel(copy.planTitle, copy.ctaIntro),
       emailButton(copy.ctaLabel, escapeHtml(ctaUrl)),
       emailParagraph(copy.milestoneIntro),
