@@ -27,6 +27,10 @@ import { AuditService } from '../audit/audit.service';
 import { CreateUserDto } from '../user/dto/create-user.dto';
 import { SocketSessionRegistry } from './socket-session-registry.service';
 
+// A shared analytics bucket for failures without a trusted account identity.
+// Count events in this bucket, not unique users. Never derive it from email or IP.
+const ANONYMOUS_AUTH_FAILURE_ID = 'anonymous_auth_failure';
+
 interface AccessTokenPayload {
   email: string;
   sub: string;
@@ -153,7 +157,7 @@ export class AuthService {
     const user = await this.userService.validateUser(email, password);
     if (!user) {
       const knownUser = await this.userService.findByEmail(email);
-      const distinctId = knownUser?.id || this.getAnonymousDistinctId(email);
+      const distinctId = knownUser?.id ?? ANONYMOUS_AUTH_FAILURE_ID;
       this.analytics.trackAuthFailed(
         distinctId,
         'signin',
@@ -443,8 +447,11 @@ export class AuthService {
         Sentry.captureException(error, { extra: { context: 'verify' } });
         throw error;
       }
-      const distinctId = this.getAnonymousDistinctId(ipAddress || 'unknown');
-      this.analytics.trackAuthFailed(distinctId, 'verify', 'invalid_token');
+      this.analytics.trackAuthFailed(
+        ANONYMOUS_AUTH_FAILURE_ID,
+        'verify',
+        'invalid_token',
+      );
       await this.auditService.log({
         action: 'AUTH_VERIFY_FAILED',
         resource: 'auth',
@@ -931,9 +938,8 @@ export class AuthService {
         Sentry.captureException(error, { extra: { context: 'refreshTokens' } });
         throw error;
       }
-      const distinctId = this.getAnonymousDistinctId(ipAddress || 'unknown');
       this.analytics.trackAuthFailed(
-        distinctId,
+        ANONYMOUS_AUTH_FAILURE_ID,
         'refresh',
         'invalid_refresh_token',
       );
@@ -946,9 +952,5 @@ export class AuthService {
       });
       throw new UnauthorizedException('Invalid refresh token');
     }
-  }
-
-  private getAnonymousDistinctId(value: string): string {
-    return `anon:${String(value).trim().toLowerCase()}`;
   }
 }
