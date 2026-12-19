@@ -203,9 +203,8 @@ describe('EmailService', () => {
     expect(message.subject).toBe(
       "Welcome to Zenlot, John — let's build your trading discipline",
     );
-    expect(message.html).toContain('Welcome to Zenlot, John!');
-    // Repositioned around the discipline/risk OS + a primary CTA button.
-    expect(message.html).toContain('risk-management OS');
+    expect(message.html).toContain('Welcome to Zenlot, John</h1>');
+    expect(message.html).toContain('Start with your trading plan');
     expect(message.html).toContain('Open Zenlot');
     // CTA is the zenlot.net/open universal link (the app's auth gate → Home).
     expect(message.html).toContain('href="https://zenlot.net/open"');
@@ -393,7 +392,7 @@ describe('EmailService', () => {
     expect(result).toBe(true);
 
     const message = transport.send.mock.calls[0][0];
-    expect(message.html).toContain('Welcome to Zenlot, John!');
+    expect(message.html).toContain('Welcome to Zenlot, John</h1>');
   });
 
   it('sendPasswordResetLinkEmail links to the app reset screen with the token', async () => {
@@ -580,7 +579,7 @@ describe('EmailService', () => {
     expect(message.subject).toBe(
       'Action requise : avis de suppression de compte',
     );
-    expect(message.html).toContain('Suppression du compte planifiee');
+    expect(message.html).toContain('Suppression du compte planifiée');
 
     const attachment = message.attachments?.[0];
     expect(attachment).toBeDefined();
@@ -605,7 +604,7 @@ describe('EmailService', () => {
 
     const message = transport.send.mock.calls[0][0];
     expect(message.subject).toBe('Suppression du compte annulee - Zenlot');
-    expect(message.html).toContain('Suppression du compte annulee');
+    expect(message.html).toContain('Suppression du compte annulée');
     expect(message.html).toContain("Heure d'annulation");
   });
 });
