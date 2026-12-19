@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument */
 import { ConfigService } from '@nestjs/config';
 import { EmailService } from './email.service';
+import type { EmailMessage } from './interfaces/email-transport.interface';
 
 describe('EmailService', () => {
   let service: EmailService;
@@ -28,6 +29,104 @@ describe('EmailService', () => {
     };
 
     service = new EmailService(configService, transport);
+  });
+
+  it('routes replies by message purpose without changing the sender', async () => {
+    const config = {
+      EMAIL_FROM: 'info@zenlot.net',
+      FEEDBACK_EMAIL_RECIPIENT: 'info@zenlot.net',
+      SUPPORT_EMAIL: 'support@zenlot.net',
+      NO_REPLY_EMAIL: 'noreply@zenlot.net',
+    };
+    getConfig.mockImplementation((key) => config[key as keyof typeof config]);
+    const to = 'trader@example.test';
+    const detail = {
+      oldEmail: 'before@example.test',
+      newEmail: to,
+      changedAt: new Date('2026-12-19T04:00:00Z'),
+    };
+    expect(await service.sendWelcomeEmail(to, 'Test', 'Trader', 'en')).toBe(
+      true,
+    );
+    expect(
+      await service.sendAccountDeletionNotice(
+        to,
+        'Test Trader',
+        'en',
+        30,
+        'UTC',
+      ),
+    ).toBe(true);
+    expect(
+      await service.sendAccountDeletionCancelledNotice(
+        to,
+        'Test Trader',
+        'en',
+        'UTC',
+      ),
+    ).toBe(true);
+    expect(await service.sendEmailChangedNotice(to, detail, 'en')).toBe(true);
+    expect(
+      await service.sendPasswordResetLinkEmail(
+        to,
+        'test-token',
+        'Test',
+        'en',
+        30,
+      ),
+    ).toBe(true);
+    expect(
+      await service.sendCurrentEmailVerificationCode(to, '012345', 'fr', 10),
+    ).toBe(true);
+    expect(await service.sendEmailChangeCode(to, '01234567', 'es', 29)).toBe(
+      true,
+    );
+    expect(await service.sendVerificationEmail(to, '012345', 'Test')).toBe(
+      true,
+    );
+    expect(
+      await service.sendFeedbackEmail(
+        to,
+        'Feedback',
+        'Example feedback',
+        'feature',
+      ),
+    ).toBe(true);
+
+    const messages = transport.send.mock.calls.map(
+      ([message]) => message as EmailMessage,
+    );
+    expect(messages.map((message) => message.from)).toEqual(
+      Array(9).fill(config.EMAIL_FROM),
+    );
+    expect(messages.map((message) => message.to)).toEqual([
+      ...Array(8).fill(to),
+      config.FEEDBACK_EMAIL_RECIPIENT,
+    ]);
+    expect(messages.map((message) => message.replyTo)).toEqual([
+      ...Array(4).fill(config.SUPPORT_EMAIL),
+      ...Array(4).fill(config.NO_REPLY_EMAIL),
+      to,
+    ]);
+    expect(messages[1].attachments).toHaveLength(1);
+    expect(messages[1].attachments?.[0].contentType).toContain('text/calendar');
+    expect(messages[2].attachments).toBeUndefined();
+    expect(messages[4].html).toContain(config.SUPPORT_EMAIL);
+    expect(messages[5].html).toContain('Contactez l’assistance Zenlot');
+    expect(messages[5].html).toContain(config.SUPPORT_EMAIL);
+    expect(messages[6].html).toContain('Contacta con el soporte de Zenlot');
+    expect(messages[6].html).toContain(config.SUPPORT_EMAIL);
+  });
+
+  it('preserves default reply behavior when NO_REPLY_EMAIL is not configured', async () => {
+    const result = await service.sendCurrentEmailVerificationCode(
+      'trader@example.test',
+      '012345',
+      'en',
+      10,
+    );
+    expect(result).toBe(true);
+    expect(transport.send.mock.calls[0][0].replyTo).toBeUndefined();
   });
 
   it.each([

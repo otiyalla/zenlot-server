@@ -59,6 +59,7 @@ export function buildCurrentEmailVerificationCode(
   code: string,
   language: string,
   minutes: number,
+  supportEmail?: string,
 ) {
   const locale = resolveSupportedEmailLanguage(language);
   const copy = labels[locale];
@@ -73,6 +74,7 @@ export function buildCurrentEmailVerificationCode(
           `${copy.expiryStart} <strong>${escapeHtml(String(value))} ${value === 1 ? copy.minute : copy.minutes}</strong>.`,
       },
       minutes,
+      supportEmail,
     ),
   };
 }

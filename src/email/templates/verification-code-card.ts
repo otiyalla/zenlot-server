@@ -14,11 +14,18 @@ type VerificationCodeCopy = {
   footer: string;
 };
 
+const supportLabel = {
+  en: 'Need help? Contact Zenlot support:',
+  fr: 'Besoin d’aide ? Contactez l’assistance Zenlot :',
+  es: '¿Necesitas ayuda? Contacta con el soporte de Zenlot:',
+} as const;
+
 export const renderVerificationCodeCard = (
   locale: SupportedEmailLanguage,
   code: string,
   copy: VerificationCodeCopy,
   minutes: number,
+  supportEmail?: string,
 ): string => `<!doctype html>
 <html lang="${locale}">
 <head>
@@ -54,7 +61,15 @@ export const renderVerificationCodeCard = (
                     <strong style="color:#18243a;">${copy.keepPrivate}</strong> ${copy.warning}
                   </td>
                 </tr>
-              </table>
+              </table>${
+                supportEmail
+                  ? '<p style="margin:14px 0 0;font-size:14px;line-height:21px;color:#3e4d64;">' +
+                    supportLabel[locale] +
+                    ' ' +
+                    escapeHtml(supportEmail) +
+                    '</p>'
+                  : ''
+              }
             </td>
           </tr>
           <tr>

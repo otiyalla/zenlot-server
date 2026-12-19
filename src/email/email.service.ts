@@ -61,6 +61,13 @@ export class EmailService {
     return supportEmail;
   }
 
+  private getNoReplyEmail(): string | undefined {
+    // If not configured, preserve the previous behavior: replies go to From.
+    return (
+      this.configService.get<string>('NO_REPLY_EMAIL')?.trim() || undefined
+    );
+  }
+
   async sendFeedbackEmail(
     senderEmail: string,
     subject: string,
@@ -222,6 +229,7 @@ export class EmailService {
       const emailOptions = {
         from: this.getFromEmail(),
         to: email,
+        replyTo: this.getNoReplyEmail(),
         subject: 'Verify Your Zenlot Email Address',
         html: emailBody,
       };
@@ -373,6 +381,7 @@ export class EmailService {
       const emailOptions: EmailMessage = {
         from: this.getFromEmail(),
         to: email,
+        replyTo: this.getNoReplyEmail(),
         subject: template.subject,
         html: template.html,
       };
@@ -400,8 +409,14 @@ export class EmailService {
         code,
         language,
         expiresInMinutes,
+        this.getSupportEmail(),
       );
-      await this.transport.send({ from: this.getFromEmail(), to, ...template });
+      await this.transport.send({
+        from: this.getFromEmail(),
+        to,
+        replyTo: this.getNoReplyEmail(),
+        ...template,
+      });
       return true;
     } catch {
       this.logger.warn(
@@ -419,7 +434,13 @@ export class EmailService {
   ): Promise<boolean> {
     return this.deliverEmailChange(
       to,
-      buildEmailChangeCode(code, language, expiresInMinutes),
+      buildEmailChangeCode(
+        code,
+        language,
+        expiresInMinutes,
+        this.getSupportEmail(),
+      ),
+      this.getNoReplyEmail(),
     );
   }
 
@@ -428,18 +449,26 @@ export class EmailService {
     detail: EmailChangeDetails,
     language: string,
   ): Promise<boolean> {
+    const supportEmail = this.getSupportEmail();
     return this.deliverEmailChange(
       to,
-      buildEmailChangedNotice(detail, language, this.getSupportEmail()),
+      buildEmailChangedNotice(detail, language, supportEmail),
+      supportEmail,
     );
   }
 
   private async deliverEmailChange(
     to: string,
     template: { subject: string; html: string },
+    replyTo: string | undefined,
   ): Promise<boolean> {
     try {
-      await this.transport.send({ from: this.getFromEmail(), to, ...template });
+      await this.transport.send({
+        from: this.getFromEmail(),
+        to,
+        replyTo,
+        ...template,
+      });
       return true;
     } catch {
       // Provider errors may contain recipient data, headers, or the message.

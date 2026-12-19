@@ -116,6 +116,7 @@ export const buildEmailChangeCode = (
   code: string,
   language: string,
   minutes: number,
+  supportEmail?: string,
 ) => {
   const locale = resolveSupportedEmailLanguage(language);
   const labels = copy[locale];
@@ -138,6 +139,7 @@ export const buildEmailChangeCode = (
         footer: 'Zenlot · ' + labels.footer,
       },
       minutes,
+      supportEmail,
     ),
   };
 };
