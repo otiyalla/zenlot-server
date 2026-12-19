@@ -50,6 +50,14 @@ export class AnthropicCoachingProvider implements CoachingProvider {
     const textBlock = response.content.find(
       (block): block is Anthropic.TextBlock => block.type === 'text',
     );
-    return textBlock?.text?.trim() ?? '';
+    const text = textBlock?.text?.trim() ?? '';
+    if (!text) {
+      // Throw rather than return '' so the failover provider can try OpenAI
+      // (e.g. thinking consumed max_tokens, or the model refused).
+      throw new Error(
+        `Anthropic returned no coaching text (stop_reason: ${response.stop_reason})`,
+      );
+    }
+    return text;
   }
 }
