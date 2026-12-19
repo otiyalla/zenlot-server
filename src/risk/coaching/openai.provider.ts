@@ -30,11 +30,25 @@ export class OpenAiCoachingProvider implements CoachingProvider {
     const response = await this.getClient().chat.completions.create({
       model: this.model,
       max_completion_tokens: MAX_TOKENS,
+      // gpt-6-luna reasons by default and reasoning tokens count toward
+      // max_completion_tokens, which can leave no budget for the reply. A short
+      // coaching reply needs no reasoning. (Reasoning models only: a model
+      // without reasoning support set via OPENAI_COACHING_MODEL may reject this.)
+      reasoning_effort: 'none',
       messages: [
         { role: 'system', content: parts.system },
         { role: 'user', content: parts.user },
       ],
     });
-    return response.choices[0]?.message?.content?.trim() ?? '';
+    const choice = response.choices[0];
+    const text = choice?.message?.content?.trim() ?? '';
+    if (!text) {
+      // Throw rather than return '' so the failure is logged/reported instead
+      // of silently dropping coaching (e.g. the token budget was exhausted).
+      throw new Error(
+        `OpenAI returned no coaching text (finish_reason: ${choice?.finish_reason})`,
+      );
+    }
+    return text;
   }
 }
