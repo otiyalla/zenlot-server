@@ -3,8 +3,10 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CoachingProvider, CoachingPromptParts } from './coaching.interface';
 
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const MAX_TOKENS = 400;
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+// Sonnet 5.5 thinks adaptively by default and thinking tokens count toward
+// max_tokens, so leave headroom beyond the ~80-word reply the prompt asks for.
+const MAX_TOKENS = 1024;
 
 @Injectable()
 export class AnthropicCoachingProvider implements CoachingProvider {
@@ -32,6 +34,8 @@ export class AnthropicCoachingProvider implements CoachingProvider {
     const response = await this.getClient().messages.create({
       model: this.model,
       max_tokens: MAX_TOKENS,
+      // Short coaching reply: keep thinking minimal so it can't crowd out text.
+      output_config: { effort: 'low' },
       // System prompt is static across requests → cache it (prompt caching).
       system: [
         {
