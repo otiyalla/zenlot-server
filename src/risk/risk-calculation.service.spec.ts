@@ -79,6 +79,17 @@ const subLimitTrade = {
 };
 
 describe('RiskCalculationService.calculate', () => {
+  it('rejects a stale currency before resolving an exchange rate', async () => {
+    const { service, resolveExchangeRate } = makeService();
+
+    await expect(
+      service.calculate('u1', 'EUR', subLimitTrade),
+    ).rejects.toMatchObject({
+      response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+    });
+    expect(resolveExchangeRate).not.toHaveBeenCalled();
+  });
+
   it('sizes the trade and approves it (per-trade check is informational)', async () => {
     const { service, resolveExchangeRate } = makeService();
     const result = await service.calculate('u1', CURRENCY, subLimitTrade);

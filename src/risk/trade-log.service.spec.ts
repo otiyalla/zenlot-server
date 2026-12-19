@@ -50,6 +50,7 @@ function makeService(opts: {
   calculateActiveTrade?: jest.Mock;
   validateActiveTradeGeometry?: jest.Mock;
   tradeCreate?: jest.Mock;
+  lockedCurrency?: string;
   govCreate?: jest.Mock;
   queueAdd?: jest.Mock;
   findUnique?: jest.Mock;
@@ -91,7 +92,12 @@ function makeService(opts: {
   const txUpdateMany =
     opts.txUpdateMany ?? jest.fn().mockResolvedValue({ count: 1 });
   const txFindUnique = jest.fn().mockResolvedValue(undefined);
-  const txDelete = opts.txDelete ?? jest.fn().mockResolvedValue({ id: 't1' });
+  const txDelete =
+    opts.txDelete ??
+    jest.fn().mockImplementation(async () => ({
+      accountCurrency: 'USD',
+      ...(await opts.findFirst?.()),
+    }));
   const profileUpdate = opts.profileUpdate ?? jest.fn().mockResolvedValue({});
   // Defaults to a present profile so the reversal path runs; tests covering the
   // no-profile case pass `profileFindUnique` returning null.
@@ -99,6 +105,9 @@ function makeService(opts: {
     opts.profileFindUnique ?? jest.fn().mockResolvedValue({ userId: 'u1' });
 
   const tx = {
+    $queryRaw: jest
+      .fn()
+      .mockResolvedValue([{ accountCurrency: opts.lockedCurrency ?? 'USD' }]),
     trade: {
       create: tradeCreate,
       update: txUpdate,
@@ -237,6 +246,22 @@ const dataOf = (mock: jest.Mock, call = 0): Record<string, unknown> => {
 };
 
 describe('TradeLogService.logTrade', () => {
+  it('does not persist a trade if the account currency changed after sizing', async () => {
+    const tradeCreate = jest.fn();
+    const govCreate = jest.fn();
+    const { service } = makeService({
+      lockedCurrency: 'EUR',
+      tradeCreate,
+      govCreate,
+    });
+
+    await expect(service.logTrade('u1', 'USD', setup)).rejects.toMatchObject({
+      response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+    });
+    expect(tradeCreate).not.toHaveBeenCalled();
+    expect(govCreate).not.toHaveBeenCalled();
+  });
+
   it('persists the trade, writes a governance log, and enqueues coaching', async () => {
     const { service, tradeCreate, govCreate, queueAdd } = makeService({});
     const result = await service.logTrade('u1', 'USD', setup);
@@ -478,6 +503,26 @@ describe('TradeLogService.closeTrade', () => {
     );
   });
 
+  it('closes a CAD trade in CAD while leaving the current USD balance alone', async () => {
+    const resolveExchangeRate = jest.fn().mockResolvedValue(1.35);
+    const { service, txUpdateMany, settleRealizedPnL } = makeService({
+      findUnique: jest
+        .fn()
+        .mockResolvedValue({ ...openTrade, accountCurrency: 'CAD' }),
+      lockedCurrency: 'USD',
+      resolveExchangeRate,
+    });
+    const closed = await service.closeTrade('u1', 't1', 1.105);
+    expect(resolveExchangeRate).toHaveBeenCalledWith(openTrade.symbol, 'CAD');
+    expect(closed.balanceReviewRequired).toBe(true);
+    expect(dataOf(txUpdateMany)).toMatchObject({
+      balanceReviewRequired: true,
+      closedExchangeRate: 1.35,
+      pnl: expect.closeTo(135, 6),
+    });
+    expect(settleRealizedPnL).not.toHaveBeenCalled();
+  });
+
   it('marks a losing close closed_in_loss', async () => {
     const findUnique = jest.fn().mockResolvedValue(openTrade);
     const { service, txUpdateMany } = makeService({ findUnique });
@@ -704,7 +749,7 @@ describe('TradeLogService.settleManualClose', () => {
     );
 
     expect(resolveExchangeRate).toHaveBeenCalledWith('EURUSD', 'USD');
-    expect(getProfile).toHaveBeenCalledWith('u1', 'USD');
+    expect(getProfile).toHaveBeenCalledWith('u1', expect.anything());
   });
 });
 
@@ -791,7 +836,31 @@ describe('TradeLogService.settleManualClose', () => {
     );
 
     expect(resolveExchangeRate).toHaveBeenCalledWith('EURUSD', 'USD');
-    expect(getProfile).toHaveBeenCalledWith('u1', 'USD');
+    expect(getProfile).toHaveBeenCalledWith('u1', expect.anything());
+  });
+
+  it('keeps a status-menu close in the original CAD denomination', async () => {
+    const resolveExchangeRate = jest.fn().mockResolvedValue(1.35);
+    const getProfile = jest.fn();
+    const { service, txUpdateMany, settleRealizedPnL } = makeService({
+      getProfile,
+      lockedCurrency: 'USD',
+      resolveExchangeRate,
+    });
+    await service.settleManualClose(
+      'u1',
+      { ...existing, accountCurrency: 'CAD' } as never,
+      { status: 'closed_in_profit', accountCurrency: 'USD' } as never,
+      1.12,
+    );
+    expect(resolveExchangeRate).toHaveBeenCalledWith('EURUSD', 'CAD');
+    expect(dataOf(txUpdateMany)).toMatchObject({
+      accountCurrency: 'CAD',
+      balanceReviewRequired: true,
+      closedExchangeRate: 1.35,
+    });
+    expect(getProfile).not.toHaveBeenCalled();
+    expect(settleRealizedPnL).not.toHaveBeenCalled();
   });
 
   it('settles a close with an edited breakeven stop and leaves R-multiple null', async () => {
@@ -1063,6 +1132,23 @@ describe('TradeLogService.deleteTrade', () => {
     status: 'open',
   };
 
+  it('does not reverse review-pending PnL even if the current currency matches', async () => {
+    const { service, applyBalanceDelta, profileUpdate } = makeService({
+      findFirst: jest.fn().mockResolvedValue({
+        id: 't1',
+        userId: 'u1',
+        pnl: 135,
+        status: 'closed_in_profit',
+        accountCurrency: 'CAD',
+        balanceReviewRequired: true,
+      }),
+      lockedCurrency: 'CAD',
+    });
+    await service.deleteTrade('u1', 't1');
+    expect(applyBalanceDelta).not.toHaveBeenCalled();
+    expect(profileUpdate).not.toHaveBeenCalled();
+  });
+
   it('deletes an open trade without touching balance/drawdown', async () => {
     const findFirst = jest
       .fn()
@@ -1076,7 +1162,9 @@ describe('TradeLogService.deleteTrade', () => {
     const result = await service.deleteTrade('u1', 't1');
 
     expect(result).toEqual({ deleted: true });
-    expect(txDelete).toHaveBeenCalledWith({ where: { id: 't1' } });
+    expect(txDelete).toHaveBeenCalledWith({
+      where: { id: 't1', userId: 'u1' },
+    });
     expect(applyBalanceDelta).not.toHaveBeenCalled();
     expect(profileUpdate).not.toHaveBeenCalled();
   });
@@ -1095,7 +1183,9 @@ describe('TradeLogService.deleteTrade', () => {
 
     await service.deleteTrade('u1', 't1');
 
-    expect(txDelete).toHaveBeenCalledWith({ where: { id: 't1' } });
+    expect(txDelete).toHaveBeenCalledWith({
+      where: { id: 't1', userId: 'u1' },
+    });
     expect(applyBalanceDelta).not.toHaveBeenCalled();
     expect(profileUpdate).not.toHaveBeenCalled();
   });
@@ -1114,7 +1204,9 @@ describe('TradeLogService.deleteTrade', () => {
 
     await service.deleteTrade('u1', 't1');
 
-    expect(txDelete).toHaveBeenCalledWith({ where: { id: 't1' } });
+    expect(txDelete).toHaveBeenCalledWith({
+      where: { id: 't1', userId: 'u1' },
+    });
     // Reversal is the inverse of settleRealizedPnL: -pnl.
     expect(applyBalanceDelta).toHaveBeenCalledWith(
       expect.anything(),
@@ -1219,7 +1311,9 @@ describe('TradeLogService.deleteTrade', () => {
     const result = await service.deleteTrade('u1', 't1');
 
     expect(result).toEqual({ deleted: true });
-    expect(txDelete).toHaveBeenCalledWith({ where: { id: 't1' } });
+    expect(txDelete).toHaveBeenCalledWith({
+      where: { id: 't1', userId: 'u1' },
+    });
     expect(applyBalanceDelta).not.toHaveBeenCalled();
     expect(profileUpdate).not.toHaveBeenCalled();
   });

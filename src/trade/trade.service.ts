@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { CreateTradeDto } from './dto/create-trade.dto';
 import { UpdateTradeDto } from './dto/update-trade.dto';
 import { DateRangeDto } from './dto/date-range.dto';
@@ -304,9 +308,15 @@ export class TradeService {
 
     // Reject attempts to reopen a trade that has already settled PnL. Allowing
     // this would let the same trade be closed again and settle PnL twice.
-    if (SETTLED_STATUSES.has(existing.status) && finalStatus === 'open') {
+    if (
+      (existing.balanceReviewRequired ||
+        SETTLED_STATUSES.has(existing.status)) &&
+      finalStatus === 'open'
+    ) {
       throw new BadRequestException(
-        'Cannot reopen a settled trade. The trade has already had its PnL applied to the account.',
+        existing.balanceReviewRequired
+          ? 'Cannot reopen a closed trade while its balance is pending review.'
+          : 'Cannot reopen a settled trade. The trade has already had its PnL applied to the account.',
       );
     }
 

@@ -1,4 +1,13 @@
-import { IsIn, IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 /**
@@ -84,6 +93,16 @@ export class UpdateRiskProfileDto {
       'sanity guardrail (a matching DB CHECK enforces the upper bound).',
   })
   accountBalance?: number;
+
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^[A-Za-z]{3}$/)
+  @ApiPropertyOptional({
+    type: String,
+    description:
+      'Currency the balance draft was entered in, from GET /risk/profile. ' +
+      'Used as a precondition when accountBalance is supplied.',
+  })
+  expectedAccountCurrency?: string;
 
   @IsOptional()
   @IsIn(['simple', 'detailed'])

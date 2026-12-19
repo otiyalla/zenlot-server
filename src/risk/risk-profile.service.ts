@@ -2,9 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { riskProfile } from '../../prisma/generated/prisma/client';
+import { Prisma, riskProfile } from '../../prisma/generated/prisma/client';
 import { UpdateRiskProfileDto } from './dto/update-risk-profile.dto';
 import { DrawdownService } from './drawdown.service';
+import {
+  assertAccountCurrencyMatches,
+  lockAccountCurrency,
+} from './account-currency-integrity';
 
 const toNumber = (value: number | { toString(): string }): number =>
   typeof value === 'number' ? value : Number(value.toString());
@@ -71,14 +75,16 @@ export class RiskProfileService {
    */
   async getProfile(
     userId: string,
-    accountCurrency: string,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<RiskProfileResponse> {
-    const profile = await this.prisma.riskProfile.upsert({
+    const profile = await db.riskProfile.upsert({
       where: { userId },
       update: {},
       create: { userId },
+      include: { user: { select: { accountCurrency: true } } },
     });
-    return toRiskProfileResponse(profile, accountCurrency);
+    const { user, ...row } = profile;
+    return toRiskProfileResponse(row, user.accountCurrency);
   }
 
   /**
@@ -93,6 +99,7 @@ export class RiskProfileService {
     ipAddress?: string,
     userAgent?: string,
   ): Promise<RiskProfileResponse> {
+    const { expectedAccountCurrency, ...updatedFields } = dto;
     const data: RiskProfileScalarPatch = {};
 
     if (dto.maxRiskPerTradePct !== undefined)
@@ -131,10 +138,25 @@ export class RiskProfileService {
     // PnL) shows a stale value. Do both writes in one transaction so they never
     // diverge.
     const profile = await this.prisma.$transaction(async (tx) => {
+      // A balance submitted concurrently with a currency change must not
+      // be silently interpreted in the new currency.
+      if (balanceChanged) {
+        const current = await lockAccountCurrency(tx, userId);
+        assertAccountCurrencyMatches(current.accountCurrency, accountCurrency);
+        // The current request may have authenticated after a currency change
+        // even though the user's balance draft was entered before it.
+        if (expectedAccountCurrency !== undefined) {
+          assertAccountCurrencyMatches(
+            current.accountCurrency,
+            expectedAccountCurrency,
+          );
+        }
+      }
       const updated = await tx.riskProfile.upsert({
         where: { userId },
         update: data,
         create: { userId, ...data },
+        include: { user: { select: { accountCurrency: true } } },
       });
       if (balanceChanged) {
         await this.drawdownService.setManualBalance(
@@ -159,7 +181,7 @@ export class RiskProfileService {
         action: 'RISK_PROFILE_UPDATED',
         resource: 'riskProfile',
         resourceId: userId,
-        changes: { updated: dto },
+        changes: { updated: updatedFields },
         ipAddress,
         userAgent,
       });
@@ -171,6 +193,7 @@ export class RiskProfileService {
       });
     }
 
-    return toRiskProfileResponse(profile, accountCurrency);
+    const { user, ...row } = profile;
+    return toRiskProfileResponse(row, user.accountCurrency);
   }
 }

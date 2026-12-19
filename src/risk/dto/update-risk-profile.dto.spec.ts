@@ -51,3 +51,32 @@ describe('UpdateRiskProfileDto — accountBalance bounds', () => {
     expect(await validateDto({})).toHaveLength(0);
   });
 });
+
+describe('UpdateRiskProfileDto — expectedAccountCurrency', () => {
+  it.each(['usd', 'USD'])(
+    'accepts denomination %s with a balance',
+    async (code) => {
+      expect(
+        await validateDto({
+          accountBalance: 2005.45,
+          expectedAccountCurrency: code,
+        }),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(['US', '123', ' usd ', null])(
+    'rejects an invalid denomination %p',
+    async (code) => {
+      await expect(
+        constraintsFor(
+          {
+            accountBalance: 0,
+            expectedAccountCurrency: code,
+          },
+          'expectedAccountCurrency',
+        ),
+      ).resolves.toHaveProperty('matches');
+    },
+  );
+});
