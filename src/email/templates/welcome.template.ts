@@ -52,7 +52,7 @@ export const buildWelcomeTemplate = ({
         'Start by setting your risk limits and defining your trading plan:',
       ctaLabel: 'Open Zenlot',
       recoveryTip:
-        'While you still have access to your sign-in email, you can set up a recovery code in Zenlot under Profile → Recovery code.',
+        'While you still have access to your sign-in email, you can set up a recovery code in Zenlot under Profile → Security → Recovery code.',
       instagramMessage:
         'Want more? We share risk maths, pre-trade checklists and journaling tips on Instagram:',
       instagramSafety: 'We never DM you for money.',
@@ -83,7 +83,7 @@ export const buildWelcomeTemplate = ({
         'Commencez par définir vos limites de risque et votre plan de trading :',
       ctaLabel: 'Ouvrir Zenlot',
       recoveryTip:
-        'Tant que vous avez accès à votre adresse de connexion, vous pouvez configurer un code de récupération dans Zenlot : Profil → Code de récupération.',
+        'Tant que vous avez accès à votre adresse de connexion, vous pouvez configurer un code de récupération dans Zenlot : Profil → Sécurité → Code de récupération.',
       instagramMessage:
         'Envie d’aller plus loin ? Nous partageons des calculs de risque, des checklists avant trade et des conseils de journal sur Instagram :',
       instagramSafety:
@@ -114,7 +114,7 @@ export const buildWelcomeTemplate = ({
         'Comienza estableciendo tus límites de riesgo y definiendo tu plan de trading:',
       ctaLabel: 'Abrir Zenlot',
       recoveryTip:
-        'Mientras tengas acceso a tu correo de inicio de sesión, puedes configurar un código de recuperación en Zenlot: Perfil → Código de recuperación.',
+        'Mientras tengas acceso a tu correo de inicio de sesión, puedes configurar un código de recuperación en Zenlot: Perfil → Seguridad → Código de recuperación.',
       instagramMessage:
         '¿Quieres más? Compartimos cálculos de riesgo, listas de verificación y consejos para tu diario de trading en Instagram:',
       instagramSafety: 'Nunca te pediremos dinero por mensaje directo.',

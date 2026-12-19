@@ -31,9 +31,9 @@ describe('EmailService', () => {
   });
 
   it.each([
-    ['en', 'Profile → Recovery code'],
-    ['fr-CA', 'Profil → Code de récupération'],
-    ['es-MX', 'Perfil → Código de recuperación'],
+    ['en', 'Profile → Security → Recovery code'],
+    ['fr-CA', 'Profil → Sécurité → Code de récupération'],
+    ['es-MX', 'Perfil → Seguridad → Código de recuperación'],
   ])(
     'adds just a localized recovery setup tip to the welcome message (%s)',
     async (language, tip) => {
@@ -84,7 +84,7 @@ describe('EmailService', () => {
       );
       expect(success).toBe(true);
       expect(transport.send.mock.calls[0][0].html).not.toContain(
-        'Profile → Recovery code',
+        'Profile → Security → Recovery code',
       );
     },
   );
