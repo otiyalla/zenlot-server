@@ -8,8 +8,9 @@ import {
   Put,
   Request,
   ParseUUIDPipe,
-  ForbiddenException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { assertAdminManagementAccess } from '../admin/admin-management.guard';
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -27,17 +28,14 @@ import {
 @ApiSecurity('access-token')
 @Controller('user')
 export class UserController {
-  constructor(private readonly userService: UserService) {}
+  constructor(
+    private readonly userService: UserService,
+    private readonly config: ConfigService,
+  ) {}
 
   private assertSelfOrAdmin(targetUserId: string, req: AuthenticatedRequest) {
-    if (req.user.id !== targetUserId && req.user.role !== 'admin') {
-      throw new ForbiddenException('Cannot access another user');
-    }
-  }
-
-  private assertAdmin(req: AuthenticatedRequest) {
-    if (req.user?.role !== 'admin') {
-      throw new ForbiddenException('Admin access required');
+    if (req.user.id !== targetUserId) {
+      assertAdminManagementAccess(this.config, req.user);
     }
   }
 
@@ -68,7 +66,7 @@ export class UserController {
   @ApiResponse({ status: 200, description: 'Users fetched successfully.' })
   @ApiResponse({ status: 403, description: 'Admin access required.' })
   findAll(@Request() req: AuthenticatedRequest) {
-    this.assertAdmin(req);
+    assertAdminManagementAccess(this.config, req.user);
     return this.userService.findAll();
   }
 

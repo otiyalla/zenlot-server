@@ -133,7 +133,6 @@ export class TradeController {
     @Request() req: AuthenticatedRequest,
   ) {
     dto.userId = req.user.id;
-    console.log('the data: ', dto);
     return this.tradeService.findByDateRange(dto);
   }
 
@@ -162,7 +161,6 @@ export class TradeController {
     @Request() req: AuthenticatedRequest,
   ) {
     dto.userId = req.user.id;
-    console.log('symbol date range dto: ', dto);
     return this.tradeService.findByDateRangeBySymbol(dto);
   }
 
@@ -306,7 +304,12 @@ export class TradeController {
     @Body() updateTradeDto: UpdateTradeDto,
     @Request() req: AuthenticatedRequest,
   ) {
-    return this.tradeService.updateForUser(id, req.user.id, updateTradeDto, req.user.language ?? 'en');
+    return this.tradeService.updateForUser(
+      id,
+      req.user.id,
+      updateTradeDto,
+      req.user.language ?? 'en',
+    );
   }
 
   @Delete(':id')

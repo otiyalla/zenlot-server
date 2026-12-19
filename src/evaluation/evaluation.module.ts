@@ -1,6 +1,7 @@
 import { Logger, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigService } from '@nestjs/config';
+import { AnalyticsModule } from '../analytics/analytics.module';
 import { EntitlementsService } from './entitlements/entitlements.service';
 import { EvaluationController } from './evaluation.controller';
 import { TradingPlanService } from './trading-plan.service';
@@ -49,6 +50,7 @@ import {
     BullModule.registerQueue({ name: EVALUATION_COACHING_QUEUE }),
     BullModule.registerQueue({ name: WEEKLY_BEHAVIORAL_QUEUE }),
     NotificationsModule,
+    AnalyticsModule,
   ],
   controllers: [EvaluationController],
   providers: [

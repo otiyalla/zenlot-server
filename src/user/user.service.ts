@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
@@ -25,6 +26,10 @@ import { localDateHour } from '../notifications/journal-reminder.service';
 // Emails are case-insensitive identifiers. New and updated addresses are
 // stored in this canonical form so lookups stay on the unique index.
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+// Clients match on this text to send an existing user to sign-in.
+const emailTakenError = () =>
+  new ConflictException('User already exists with this email');
 
 /** The reset link was already used, has expired, or never existed. */
 export class InvalidPasswordResetTokenError extends BadRequestException {
@@ -74,7 +79,6 @@ export class UserService {
 
   async create(user: CreateUserDto, ipAddress?: string, userAgent?: string) {
     const {
-      email,
       fname,
       lname,
       language,
@@ -85,12 +89,14 @@ export class UserService {
       togglePipValue,
       theme,
     } = user;
+    const email = normalizeEmail(user.email);
+    // Catches legacy mixed-case rows, which the case-sensitive unique index
+    // would miss. It can't stop a concurrent signup; the index does that.
     const userFound = await this.prisma.user.findFirst({
-      where: { email: { equals: normalizeEmail(email), mode: 'insensitive' } },
+      where: { email: { equals: email, mode: 'insensitive' } },
       select: { id: true },
     });
-    if (userFound)
-      throw new NotFoundException('User already exists with this email');
+    if (userFound) throw emailTakenError();
     const salt = await bcrypt.genSalt(10);
     const hashed = await bcrypt.hash(user.password, salt);
 
@@ -100,7 +106,7 @@ export class UserService {
     const data: Prisma.userCreateInput = {
       fname: fname,
       lname: lname,
-      email: normalizeEmail(email),
+      email,
       role: 'trader',
       language: language,
       password: hashed,
@@ -111,7 +117,17 @@ export class UserService {
       ...(timezone !== undefined && { timezone }),
       ...(togglePipValue !== undefined && { togglePipValue }),
     };
-    const result = await this.prisma.user.create({ data });
+    const result = await this.prisma.user
+      .create({ data })
+      .catch((error: unknown) => {
+        // email is the only unique column a new user can collide on.
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        )
+          throw emailTakenError();
+        throw error;
+      });
 
     // Log user creation
     await this.auditService.log({
