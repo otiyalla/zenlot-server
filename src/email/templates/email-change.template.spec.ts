@@ -6,11 +6,30 @@ import {
 describe('email-change templates', () => {
   it('verification message shows the code and expiry without prior account metadata', () => {
     const msg = buildEmailChangeCode('01234567', 'en', 15);
-    expect(msg.html).toContain('01234567');
+    expect(msg.subject).toBe('Zenlot email change verification code');
+    expect(msg.html.match(/01234567/g)).toHaveLength(1);
+    expect(msg.html).toContain('Verify your new email address');
+    expect(msg.html).toContain('border-top:4px solid #1a73e8');
+    expect(msg.html).not.toMatch(/<(?:a|img|script)\b/i);
     expect(msg.html).toContain('15 minutes');
     expect(msg.html).not.toContain('Previous email');
     expect(msg.html).not.toContain('IP address');
   });
+
+  it.each([
+    ['fr-CA', 'fr', 'Vérifiez votre nouvelle adresse e-mail', 'minute'],
+    ['es-MX', 'es', 'Verifica tu nuevo correo electrónico', 'minuto'],
+  ])(
+    'localizes the new-address verification message for %s',
+    (language, locale, heading, unit) => {
+      const { html } = buildEmailChangeCode('<tag>&', language, 1);
+      expect(html).toContain('<html lang="' + locale + '">');
+      expect(html).toContain(heading);
+      expect(html).toContain('<strong>1 ' + unit + '</strong>');
+      expect(html).toContain('&lt;tag&gt;&amp;');
+      expect(html).not.toContain('<tag>&');
+    },
+  );
 
   it('completion message lists both addresses, coarse metadata, UTC and support without a code', () => {
     const html = buildEmailChangedNotice(

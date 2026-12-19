@@ -3,6 +3,7 @@ import {
   resolveSupportedEmailLanguage,
 } from './language.util';
 import { escapeHtml } from './name.util';
+import { renderVerificationCodeCard } from './verification-code-card';
 
 export type EmailChangeDetails = {
   oldEmail: string;
@@ -15,9 +16,18 @@ export type EmailChangeDetails = {
 const copy = {
   en: {
     codeSubject: 'Zenlot email change verification code',
-    codeIntro: 'Enter this code in Zenlot to verify your new email address.',
-    codeEnd: (minutes: number) =>
-      `It expires in ${minutes} minutes. If you did not request this change, ignore this email. Do not share the code.`,
+    codePreheader:
+      'Enter this code in Zenlot to verify your new email address.',
+    codeHeadline: 'Verify your new email address',
+    codeIntro:
+      'Enter the code below in Zenlot to verify your new email address. Your sign-in email won’t change until you confirm the update.',
+    codeLabel: 'VERIFICATION CODE',
+    codeExpiry: 'This code expires in',
+    codeMinute: 'minute',
+    codeMinutes: 'minutes',
+    codePrivacy: 'Keep this code private.',
+    codeWarning:
+      'Enter it only in Zenlot. If you didn’t request this email change, you can ignore this email.',
     noticeSubject: 'Your Zenlot sign-in email changed',
     noticeIntro:
       'The email address you use to sign in to Zenlot has been updated.',
@@ -38,10 +48,18 @@ const copy = {
   },
   fr: {
     codeSubject: 'Code de vérification du changement d’adresse Zenlot',
-    codeIntro:
+    codePreheader:
       'Saisissez ce code dans Zenlot pour vérifier votre nouvelle adresse e-mail.',
-    codeEnd: (minutes: number) =>
-      `Il expire dans ${minutes} minutes. Si vous n’avez pas demandé ce changement, ignorez ce message. Ne partagez pas ce code.`,
+    codeHeadline: 'Vérifiez votre nouvelle adresse e-mail',
+    codeIntro:
+      'Saisissez le code ci-dessous dans Zenlot pour vérifier votre nouvelle adresse e-mail. Votre adresse de connexion ne changera pas tant que vous n’aurez pas confirmé la modification.',
+    codeLabel: 'CODE DE VÉRIFICATION',
+    codeExpiry: 'Ce code expire dans',
+    codeMinute: 'minute',
+    codeMinutes: 'minutes',
+    codePrivacy: 'Ne partagez pas ce code.',
+    codeWarning:
+      'Saisissez-le uniquement dans Zenlot. Si vous n’avez pas demandé ce changement d’adresse, ignorez cet e-mail.',
     noticeSubject: 'Votre adresse de connexion Zenlot a changé',
     noticeIntro:
       'L’adresse e-mail que vous utilisez pour vous connecter à Zenlot a été mise à jour.',
@@ -62,10 +80,18 @@ const copy = {
   },
   es: {
     codeSubject: 'Código de verificación de cambio de correo de Zenlot',
-    codeIntro:
+    codePreheader:
       'Introduce este código en Zenlot para verificar tu nuevo correo electrónico.',
-    codeEnd: (minutes: number) =>
-      `Caduca en ${minutes} minutos. Si no solicitaste este cambio, ignora este mensaje. No compartas el código.`,
+    codeHeadline: 'Verifica tu nuevo correo electrónico',
+    codeIntro:
+      'Introduce el código de abajo en Zenlot para verificar tu nuevo correo electrónico. Tu correo de inicio de sesión no cambiará hasta que confirmes el cambio.',
+    codeLabel: 'CÓDIGO DE VERIFICACIÓN',
+    codeExpiry: 'Este código caduca en',
+    codeMinute: 'minuto',
+    codeMinutes: 'minutos',
+    codePrivacy: 'No compartas este código.',
+    codeWarning:
+      'Introdúcelo solo en Zenlot. Si no solicitaste este cambio de correo, ignora este mensaje.',
     noticeSubject: 'Cambió tu correo de inicio de sesión de Zenlot',
     noticeIntro:
       'Se actualizó el correo electrónico que usas para iniciar sesión en Zenlot.',
@@ -86,20 +112,33 @@ const copy = {
   },
 } as const;
 
-const localized = (language: string) => {
-  const base = language.toLowerCase().split(/[-_]/, 1)[0];
-  return base === 'fr' || base === 'es' ? copy[base] : copy.en;
-};
-
 export const buildEmailChangeCode = (
   code: string,
   language: string,
   minutes: number,
 ) => {
-  const labels = localized(language);
+  const locale = resolveSupportedEmailLanguage(language);
+  const labels = copy[locale];
   return {
     subject: labels.codeSubject,
-    html: `<p>${labels.codeIntro}</p><p><strong>${escapeHtml(code)}</strong></p><p>${labels.codeEnd(minutes)}</p>`,
+    html: renderVerificationCodeCard(
+      locale,
+      code,
+      {
+        subject: labels.codeSubject,
+        preheader: labels.codePreheader,
+        eyebrow: labels.eyebrow,
+        headline: labels.codeHeadline,
+        intro: labels.codeIntro,
+        codeLabel: labels.codeLabel,
+        expiry: (value) =>
+          `${labels.codeExpiry} <strong>${escapeHtml(String(value))} ${value === 1 ? labels.codeMinute : labels.codeMinutes}</strong>.`,
+        keepPrivate: labels.codePrivacy,
+        warning: labels.codeWarning,
+        footer: 'Zenlot · ' + labels.footer,
+      },
+      minutes,
+    ),
   };
 };
 
