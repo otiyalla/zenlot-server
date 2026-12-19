@@ -29,12 +29,16 @@ describe('email-change templates', () => {
       'new@example.test',
       '2001:db8::1',
       'Ottawa, Canada',
-      '2026-12-09T17:00:00.000Z',
+      'December 9, 2026 at 17:00 UTC',
       'support@example.test',
     ]) {
       expect(html).toContain(required);
     }
-    expect(html).not.toMatch(/verification code|password reset token/i);
+    expect(html).toContain('border-top:4px solid #1a73e8');
+    expect(html).toContain('Didn’t make this change?');
+    expect(html).not.toMatch(
+      /<(?:a|img|script)\b|verification code|password reset token/i,
+    );
   });
 
   it('escapes dynamic fields and reports unavailable data without inventing it', () => {
@@ -50,5 +54,28 @@ describe('email-change templates', () => {
     expect(html).not.toContain('<tag>');
     expect(html).toContain('old+&lt;tag&gt;@example.test');
     expect(html.match(/Indisponible/g)).toHaveLength(2);
+    expect(html).toContain('<html lang="fr">');
+    expect(html).toContain('9 décembre 2026 à 17:00 UTC');
+  });
+
+  it('localizes Spanish and escapes request metadata and support text', () => {
+    const { subject, html } = buildEmailChangedNotice(
+      {
+        oldEmail: 'old@example.test',
+        newEmail: 'new@example.test',
+        requestIp: '<ip>',
+        location: '<city>',
+        changedAt: new Date('2026-12-09T00:05:00Z'),
+      },
+      'es-MX',
+      'support+<tag>@example.test',
+    );
+    expect(subject).toBe('Cambió tu correo de inicio de sesión de Zenlot');
+    expect(html).toContain('<html lang="es">');
+    expect(html).toContain('9 de diciembre de 2026 a las 00:05 UTC');
+    for (const literal of ['ip', 'city', 'tag']) {
+      expect(html).toContain('&lt;' + literal + '&gt;');
+      expect(html).not.toContain('<' + literal + '>');
+    }
   });
 });
