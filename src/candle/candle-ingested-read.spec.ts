@@ -340,6 +340,43 @@ describe('reads with background ingestion', () => {
     live.onModuleDestroy();
   });
 
+  it('reports a room as watched only once its pair has bars', async () => {
+    jest.useFakeTimers({ now });
+    const { service, series } = fixture([], undefined);
+    const hasBars = jest
+      .spyOn(service, 'hasStoredBars')
+      .mockImplementation((pair) => Promise.resolve(pair === 'USDCAD'));
+    const live = new CandleLiveService(
+      service,
+      series as unknown as ActiveSeries,
+    );
+
+    live.subscribe('ZZQQZZ', 'H1');
+    live.subscribe('USDCAD', 'H1');
+    expect(live.watched()).toEqual([]);
+    await jest.advanceTimersByTimeAsync(2 * MINUTE);
+
+    const real = { pair: 'USDCAD', timeframe: 'H1' };
+    expect(live.watched()).toEqual([real]);
+    expect(series.touchWatched.mock.calls).toEqual([[real], [real]]);
+    // Two checks for the made-up pair, one for the real one.
+    expect(hasBars).toHaveBeenCalledTimes(3);
+    live.onModuleDestroy();
+    jest.useRealTimers();
+  });
+
+  it('checks for bars in the database', async () => {
+    await expect(
+      fixture([], undefined).service.hasStoredBars('ZZQQZZ', 'H1'),
+    ).resolves.toBe(false);
+    await expect(
+      fixture(bars(thisBar, 1), undefined).service.hasStoredBars(
+        'USDCAD',
+        'H1',
+      ),
+    ).resolves.toBe(true);
+  });
+
   it('polls the shared cache and asks for a sweep', async () => {
     jest.useFakeTimers({ now });
     const { service, series } = fixture([], fresh);

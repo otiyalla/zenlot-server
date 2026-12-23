@@ -17,10 +17,11 @@ export function isDue(
 ): boolean {
   if (!state) return true;
   if (!state.ok) return now - state.at >= RETRY_MS;
-  // A successful refresh after the market closes settles the last bar.
+  // A successful refresh once the market has been closed for the grace period
+  // settles the last bar; an earlier one may have caught it unfinished.
   if (
     isRegularlyClosed(series.pair, now) &&
-    isRegularlyClosed(series.pair, state.at)
+    isRegularlyClosed(series.pair, state.at - BAR_CLOSE_GRACE_MS)
   ) {
     return false;
   }

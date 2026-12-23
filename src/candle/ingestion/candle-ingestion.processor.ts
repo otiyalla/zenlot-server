@@ -14,8 +14,6 @@ import { isDue } from './schedule';
 
 const SCHEDULER_ID = 'candle-sweep';
 const SWEEP_EVERY_MS = 60_000;
-/** Subscribed series outside the active set to look up in one sweep. */
-export const MAX_NEW_WATCHED = 50;
 
 /**
  * Keeps active candle series warm so chart reads don't call providers. One
@@ -67,30 +65,17 @@ export class CandleIngestionProcessor
   async process(): Promise<void> {
     if (!isBackgroundIngestionEnabled()) return;
     const now = Date.now();
-    const all = new Map<string, Series>(
-      (await this.series.list(now)).map((s) => [seriesMember(s), s] as const),
-    );
-    const subscribed = new Map(
+    const watched = new Map(
       [...(await this.series.watched(now)), ...this.live.watched()].map(
         (s) => [seriesMember(s), s] as const,
       ),
     );
-    // Anyone can subscribe to any six letters: admit a new series only if it
-    // has bars, and look up a bounded number of them.
-    const watched = new Map<string, Series>();
-    let lookups = 0;
-    for (const [member, s] of subscribed) {
-      const known =
-        all.has(member) ||
-        (lookups++ < MAX_NEW_WATCHED &&
-          (await this.ingestor.hasStoredBars(s.pair, s.timeframe)));
-      if (known) watched.set(member, s);
-    }
     // Subscribers can outlast the last request: keep their series active.
     await Promise.all(
       [...watched.values()].map((s) => this.series.touch(s, now)),
     );
-    for (const [member, s] of watched) all.set(member, s);
+    const all = new Map<string, Series>(watched);
+    for (const s of await this.series.list(now)) all.set(seriesMember(s), s);
 
     const due: { series: Series; watched: boolean; last: number }[] = [];
     for (const [member, series] of all) {

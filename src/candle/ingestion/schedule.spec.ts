@@ -42,6 +42,15 @@ describe('isDue', () => {
     expect(isDue(series, failed, true, fridayClose + RETRY_MS)).toBe(true);
   });
 
+  it('refreshes again when the last refresh came right at the weekend close', () => {
+    const close = Date.UTC(2026, 11, 11, 22);
+    const early = ok(close + 10_000);
+    expect(isDue(series, early, false, close + 2 * MINUTE)).toBe(true);
+    expect(isDue(series, early, true, close + 6 * MINUTE)).toBe(true);
+    const settled = ok(close + 2 * MINUTE);
+    expect(isDue(series, settled, true, close + 10 * MINUTE)).toBe(false);
+  });
+
   it('refreshes once after the weekend close, then waits for reopening', () => {
     const fridayOpen = Date.UTC(2026, 11, 11, 21, 30);
     const saturday = Date.UTC(2026, 11, 12, 12);

@@ -17,6 +17,8 @@ interface RoomState {
   count: number;
   pair: string;
   timeframe: Timeframe;
+  /** Background ingestion only: bars exist, so this is a real pair. */
+  hasBars?: boolean;
   /** Unset with background ingestion, where the job drives the ticks. */
   timer?: NodeJS.Timeout;
 }
@@ -53,18 +55,16 @@ export class CandleLiveService implements OnModuleDestroy {
       return;
     }
     const registry = isBackgroundIngestionEnabled() ? this.series : undefined;
-    if (registry) {
-      void this.sweepIfIngested(pair, timeframe);
-    }
     const timer = setInterval(
       () => {
-        if (registry) void registry.touchWatched({ pair, timeframe });
+        if (registry) void this.keepWatched(pair, timeframe);
         this.onTick?.(pair, timeframe);
       },
       registry ? 60_000 : CANDLE_REFRESH_MS,
     );
     timer.unref?.();
     this.rooms.set(key, { count: 1, pair, timeframe, timer });
+    if (registry) void this.sweepIfIngested(pair, timeframe);
     this.logger.log(`Live room opened: ${key}`);
   }
 
@@ -98,17 +98,29 @@ export class CandleLiveService implements OnModuleDestroy {
     timeframe: Timeframe,
   ): Promise<void> {
     if (await this.series?.state({ pair, timeframe })) {
+      const room = this.rooms.get(candleRoomKey(pair, timeframe));
+      if (room) room.hasBars = true;
       await this.series?.touchWatched({ pair, timeframe });
       await this.series?.requestSweep();
     }
   }
 
-  /** Series with at least one subscriber. */
+  /**
+   * Report a room as watched, once its pair has bars. Anyone can subscribe to
+   * any six letters, and made-up pairs must not crowd out real ones.
+   */
+  private async keepWatched(pair: string, timeframe: Timeframe): Promise<void> {
+    const room = this.rooms.get(candleRoomKey(pair, timeframe));
+    if (!room) return;
+    room.hasBars ||= await this.candleService.hasStoredBars(pair, timeframe);
+    if (room.hasBars) await this.series?.touchWatched({ pair, timeframe });
+  }
+
+  /** Series with at least one subscriber and stored bars. */
   watched(): { pair: string; timeframe: Timeframe }[] {
-    return [...this.rooms.values()].map(({ pair, timeframe }) => ({
-      pair,
-      timeframe,
-    }));
+    return [...this.rooms.values()]
+      .filter((room) => room.hasBars)
+      .map(({ pair, timeframe }) => ({ pair, timeframe }));
   }
 
   /** Push the latest stored bars to a room's subscribers. */
