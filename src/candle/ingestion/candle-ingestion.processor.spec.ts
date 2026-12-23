@@ -3,6 +3,7 @@ import { CandleLiveService } from '../candle-live.service';
 import { CandleService, RefreshResult } from '../candle.service';
 import { ActiveSeries, RefreshState, Series } from './active-series';
 import { CandleIngestionProcessor } from './candle-ingestion.processor';
+import { isDue } from './schedule';
 
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
@@ -102,7 +103,27 @@ describe('CandleIngestionProcessor', () => {
     await processor.process();
 
     expect(series.markRefreshed).toHaveBeenCalledTimes(1);
-    expect(series.markRefreshed).toHaveBeenCalledWith(s('GBPUSD'), false);
+    expect(series.markRefreshed).toHaveBeenCalledWith(s('GBPUSD'), false, now);
+  });
+
+  it('records when a refresh started, so a bar settling meanwhile stays due', async () => {
+    const { processor, refreshSeries, series } = fixture([s('EURUSD')]);
+    const started = Date.UTC(2026, 11, 9, 12, 0, 55);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(started);
+    refreshSeries.mockImplementationOnce(() => {
+      clock.mockReturnValue(started + 8_000);
+      return Promise.resolve('refreshed');
+    });
+
+    await processor.process();
+
+    expect(series.markRefreshed).toHaveBeenCalledWith(
+      s('EURUSD'),
+      true,
+      started,
+    );
+    const state = { at: started, ok: true };
+    expect(isDue(s('EURUSD'), state, false, started + 30_000)).toBe(true);
   });
 
   it('schedules a sweep every minute when enabled', async () => {

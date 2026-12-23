@@ -10,7 +10,7 @@ export interface Series {
 }
 
 export interface RefreshState {
-  /** Epoch ms of the last refresh attempt. */
+  /** Epoch ms when the last refresh attempt started. */
   at: number;
   ok: boolean;
 }

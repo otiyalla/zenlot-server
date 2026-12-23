@@ -2,7 +2,11 @@ import { IngestionBudget } from './ingestion/ingestion-budget';
 import { CandleLiveService, CANDLE_REFRESH_MS } from './candle-live.service';
 import { CandleService } from './candle.service';
 import { ActiveSeries, RefreshState } from './ingestion/active-series';
-import { Candle, CandleProvider } from './interface/candle.interface';
+import {
+  Candle,
+  CandleProvider,
+  CandleSource,
+} from './interface/candle.interface';
 
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
@@ -25,6 +29,24 @@ function bars(last: number, count = 300) {
   }));
 }
 
+interface FindMany {
+  where: { ts: { gte: Date; lte: Date } };
+  orderBy?: { ts: 'asc' | 'desc' };
+  take?: number;
+}
+
+/** What Postgres would return for the query, from rows sorted by time. */
+function select(
+  rows: ReturnType<typeof bars>,
+  { where, orderBy, take }: FindMany,
+) {
+  const found = rows.filter(
+    (r) => r.ts >= where.ts.gte && r.ts <= where.ts.lte,
+  );
+  if (orderBy?.ts === 'desc') found.reverse();
+  return found.slice(0, take);
+}
+
 function fixture(
   stored: ReturnType<typeof bars>,
   state: RefreshState | undefined,
@@ -33,10 +55,8 @@ function fixture(
   const db = {
     candle: {
       findFirst: jest.fn(() => Promise.resolve(rows.at(-1) ?? null)),
-      findMany: jest.fn(({ where }: { where: { ts: Record<string, Date> } }) =>
-        Promise.resolve(
-          rows.filter((r) => r.ts >= where.ts.gte && r.ts <= where.ts.lte),
-        ),
+      findMany: jest.fn((args: FindMany) =>
+        Promise.resolve(select(rows, args)),
       ),
       createMany: jest.fn(({ data }: { data: typeof rows }) => {
         rows.push(...data);
@@ -133,6 +153,8 @@ describe('reads with background ingestion', () => {
     expect(series.markRefreshed).toHaveBeenCalledWith(
       { pair: 'USDCAD', timeframe: 'H1' },
       true,
+      // When the fetch started, not when it finished.
+      now,
     );
     // Registering earlier would let a sweep fetch the same window in parallel.
     expect(series.touch.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -199,6 +221,174 @@ describe('reads with background ingestion', () => {
     expect(update?.bars).toHaveLength(3);
     expect(update?.stale).toBe(true);
     expect(fetchCandles).not.toHaveBeenCalled();
+  });
+
+  it('reads three bars for a live push and one for a refresh', async () => {
+    const { service, db } = fixture(bars(thisBar), fresh);
+
+    const update = await service.getLiveUpdate('USDCAD', 'H1');
+
+    expect(update?.bars.map((bar) => bar.time * 1000)).toEqual([
+      thisBar - 2 * HOUR,
+      thisBar - HOUR,
+      thisBar,
+    ]);
+    expect(db.candle.findMany.mock.calls.map(([args]) => args.take)).toEqual([
+      3,
+    ]);
+
+    db.candle.findMany.mockClear();
+    await service.refreshSeries('USDCAD', 'H1');
+    expect(db.candle.findMany.mock.calls[0][0].take).toBe(1);
+  });
+
+  it('merges the newest bars of both tables for a live push', async () => {
+    process.env.CANDLE_FAILOVER_ENABLED = 'true';
+    try {
+      const { service, db } = fixture(bars(thisBar - HOUR), fresh);
+      const isolated = bars(thisBar, 2).map((bar) => ({ ...bar, close: 1.5 }));
+      Object.assign(db, {
+        candleFeed: {
+          findUnique: jest.fn().mockResolvedValue({ source: 'massive' }),
+        },
+        candleProviderBar: {
+          findMany: jest.fn((args: FindMany) =>
+            Promise.resolve(select(isolated, args)),
+          ),
+        },
+      });
+
+      const update = await service.getLiveUpdate('USDCAD', 'H1');
+
+      expect(update?.bars.map((bar) => [bar.time * 1000, bar.close])).toEqual([
+        [thisBar - 2 * HOUR, 1.1],
+        // Stored in both tables: the provider's own row wins.
+        [thisBar - HOUR, 1.5],
+        [thisBar, 1.5],
+      ]);
+    } finally {
+      delete process.env.CANDLE_FAILOVER_ENABLED;
+    }
+  });
+
+  it('shares one database read between simultaneous chart requests', async () => {
+    const { service, db } = fixture(bars(thisBar), fresh);
+
+    const [first, second] = await Promise.all([
+      service.getCandles(query),
+      service.getCandles({ ...query, symbol: 'usd/cad' }),
+    ]);
+
+    expect(second).toEqual(first);
+    expect(db.candle.findMany).toHaveBeenCalledTimes(1);
+    // Finished reads are not kept.
+    await service.getCandles(query);
+    expect(db.candle.findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not share reads of different windows, or a failed read', async () => {
+    const { service, db } = fixture(bars(thisBar), fresh);
+
+    const [all, some] = await Promise.all([
+      service.getCandles(query),
+      service.getCandles({ ...query, from: thisBar - 10 * HOUR }),
+    ]);
+    expect(all.candles).toHaveLength(300);
+    expect(some.candles).toHaveLength(11);
+
+    db.candle.findMany.mockRejectedValueOnce(new Error('database down'));
+    await expect(
+      Promise.all([service.getCandles(query), service.getCandles(query)]),
+    ).rejects.toThrow('database down');
+    await expect(service.getCandles(query)).resolves.toMatchObject({
+      stale: false,
+    });
+  });
+
+  describe('when the provider switches during a read', () => {
+    beforeEach(() => {
+      process.env.CANDLE_FAILOVER_ENABLED = 'true';
+    });
+    afterEach(() => {
+      delete process.env.CANDLE_FAILOVER_ENABLED;
+    });
+
+    /** Two providers, told apart by close price, with massive's work held. */
+    function switching(stored: ReturnType<typeof bars>) {
+      const closes = { massive: 1.1, twelvedata: 1.5 };
+      const { series, db } = fixture([], fresh);
+      const feed = { source: 'massive' };
+      const rows = (['massive', 'twelvedata'] as const).flatMap((source) =>
+        stored.map((bar) => ({ ...bar, source, close: closes[source] })),
+      );
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const provider = (source: 'massive' | 'twelvedata'): CandleProvider => ({
+        source,
+        isConfigured: () => true,
+        fetchCandles: async (_pair, _tf, from, to) => {
+          if (source === 'massive') await held;
+          return bars(thisBar, 400)
+            .filter((bar) => +bar.ts >= from && +bar.ts <= to)
+            .map((bar) => ({
+              ts: +bar.ts,
+              open: 1,
+              high: 2,
+              low: 0.5,
+              close: closes[source],
+            }));
+        },
+      });
+      Object.assign(db, {
+        candleFeed: { findUnique: jest.fn(() => Promise.resolve(feed)) },
+        candleProviderBar: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn(
+            async (args: FindMany & { where: { source: CandleSource } }) => {
+              const { source } = args.where;
+              if (source === 'massive' && stored.length) await held;
+              return select(
+                rows.filter((row) => row.source === source),
+                args,
+              );
+            },
+          ),
+          createMany: jest.fn(({ data }: { data: typeof rows }) => {
+            rows.push(...data);
+            return Promise.resolve();
+          }),
+        },
+      });
+      const service = new CandleService(
+        db as never,
+        [provider('massive'), provider('twelvedata')],
+        undefined,
+        series as unknown as ActiveSeries,
+      );
+      return { service, feed, release };
+    }
+
+    it.each([
+      ['stored bars', bars(thisBar)],
+      ['a history fetch', []],
+    ])('does not share %s with a later request', async (_name, stored) => {
+      const { service, feed, release } = switching(stored);
+      const window = {
+        ...query,
+        from: thisBar - 30 * HOUR,
+        to: thisBar - 10 * HOUR,
+      };
+
+      const before = service.getCandles(window);
+      await new Promise(setImmediate);
+      feed.source = 'twelvedata';
+      const after = service.getCandles(window);
+      await new Promise(setImmediate);
+      release();
+
+      expect((await before).candles.at(-1)?.close).toBe(1.1);
+      expect((await after).candles.at(-1)?.close).toBe(1.5);
+    });
   });
 
   it('lets the job fetch only from the last stored bar', async () => {

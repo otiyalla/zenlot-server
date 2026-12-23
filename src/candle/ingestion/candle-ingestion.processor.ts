@@ -84,10 +84,16 @@ export class CandleIngestionProcessor
 
     for (const item of due) {
       const { pair, timeframe } = item.series;
+      // A bar can settle while the refresh runs; its answer may not include it.
+      const startedAt = Date.now();
       const result = await this.ingestor.refreshSeries(pair, timeframe);
       // No provider was asked: keep the old state so the next sweep retries.
       if (result === 'deferred') continue;
-      await this.series.markRefreshed(item.series, result === 'refreshed');
+      await this.series.markRefreshed(
+        item.series,
+        result === 'refreshed',
+        startedAt,
+      );
       if (item.watched) this.live.publish(pair, timeframe);
     }
   }
