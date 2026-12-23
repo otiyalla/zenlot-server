@@ -10,7 +10,7 @@ jest.mock('@sentry/profiling-node', () => ({
   nodeProfilingIntegration: jest.fn(),
 }));
 
-import './instrument';
+import { resolveSentryEnvironment } from './instrument';
 
 describe('Sentry privacy configuration', () => {
   const options = jest.mocked(Sentry.init).mock.calls[0][0] as {
@@ -68,4 +68,36 @@ describe('Sentry privacy configuration', () => {
       });
     },
   );
+});
+
+describe('Sentry environment', () => {
+  it('passes the resolved environment to Sentry.init', () => {
+    const options = jest.mocked(Sentry.init).mock.calls[0][0] as {
+      environment: string;
+    };
+    expect(options.environment).toBe(resolveSentryEnvironment(process.env));
+  });
+
+  it('prefers SENTRY_ENVIRONMENT over NODE_ENV', () => {
+    expect(
+      resolveSentryEnvironment({
+        SENTRY_ENVIRONMENT: 'staging',
+        NODE_ENV: 'production',
+      }),
+    ).toBe('staging');
+  });
+
+  it('falls back to NODE_ENV when SENTRY_ENVIRONMENT is unset or blank', () => {
+    expect(resolveSentryEnvironment({ NODE_ENV: 'local' })).toBe('local');
+    expect(
+      resolveSentryEnvironment({ SENTRY_ENVIRONMENT: '  ', NODE_ENV: 'test' }),
+    ).toBe('test');
+  });
+
+  it('falls back to development when neither is set', () => {
+    expect(resolveSentryEnvironment({})).toBe('development');
+    expect(
+      resolveSentryEnvironment({ SENTRY_ENVIRONMENT: '', NODE_ENV: '' }),
+    ).toBe('development');
+  });
 });

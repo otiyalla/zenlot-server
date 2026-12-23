@@ -21,6 +21,8 @@ services:
     env_file: .env.staging
     environment:
       NODE_ENV: production
+      # NODE_ENV is production here, so name the Sentry environment explicitly.
+      SENTRY_ENVIRONMENT: staging
       NODE_OPTIONS: --max-old-space-size=320
       PORT: 3000
       RUN_DB_MIGRATIONS: 'true'
