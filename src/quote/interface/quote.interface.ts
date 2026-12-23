@@ -9,8 +9,14 @@ export type Currencies =
     }
   | string;
 
+export interface FxRate {
+  price: number;
+  /** Epoch ms of the price itself, when the provider says; not the request. */
+  observedAt?: number;
+}
+
 export interface FxQuote {
-  fxRate(symbols: Currencies): Promise<{ price: number }>;
+  fxRate(symbols: Currencies): Promise<FxRate>;
   //listCurrencies(): Promise<{}>
 }
 

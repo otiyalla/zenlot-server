@@ -9,6 +9,7 @@ import {
   FxMarketQuote,
   FxMarketQuoteSnapshot,
   FxQuote,
+  FxRate,
   FX_MARKET_QUOTE,
   FX_QUOTE,
 } from './interface/quote.interface';
@@ -232,10 +233,7 @@ export class QuoteService {
    * entry-price quote (get-quote) and live auto-close monitoring, which must
    * always see the freshest price.
    */
-  async fxRate(symbol: {
-    base: string;
-    quote: string;
-  }): Promise<{ price: number }> {
+  async fxRate(symbol: { base: string; quote: string }): Promise<FxRate> {
     try {
       const mapCurrency: Record<string, number> = {
         JPY: 3,
@@ -243,13 +241,18 @@ export class QuoteService {
         XAU: 2,
       };
 
-      const { price } = await this.fxQuote.fxRate(symbol as Currencies);
+      const { price, observedAt } = await this.fxQuote.fxRate(
+        symbol as Currencies,
+      );
       let cleanPrice = price.toFixed(5);
       if (mapCurrency[symbol.base] || mapCurrency[symbol.quote])
         cleanPrice = price.toFixed(
           mapCurrency[symbol.quote] ?? mapCurrency[symbol.base],
         );
-      return { price: Number(cleanPrice) };
+      return {
+        price: Number(cleanPrice),
+        ...(observedAt !== undefined ? { observedAt } : {}),
+      };
     } catch (error) {
       throw this.reportProviderError('FX rate request failed', 'fxRate', error);
     }

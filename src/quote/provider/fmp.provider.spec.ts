@@ -68,6 +68,14 @@ describe('FmpClient', () => {
       expect(result).toEqual({ price: 1.23456 });
     });
 
+    it('throws when the price is zero', async () => {
+      mockRequest.mockResolvedValue({ data: [{ symbol: 'EURUSD', price: 0 }] });
+
+      await expect(
+        client.fxRate({ base: 'EUR', quote: 'USD' }),
+      ).rejects.toThrow('Price not found in FMP response');
+    });
+
     it('throws when price is missing from response', async () => {
       mockRequest.mockResolvedValue({
         data: [{ symbol: 'GBPUSD' }],
