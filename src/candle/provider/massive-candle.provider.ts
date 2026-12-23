@@ -63,10 +63,16 @@ export class MassiveCandleProvider implements CandleProvider {
     }
 
     const ticker = toMassiveTicker(pair);
-    const { multiplier, timespan } = timeframeSpec(timeframe).massive;
+    const { durationMs, massive } = timeframeSpec(timeframe);
+    const { multiplier, timespan } = massive;
+    // Massive's bars start at `from`, rounded only to the minute or hour. Start
+    // on the bar grid, or a 15-minute bar could begin at 23:52. Daily bars keep
+    // Massive's own day boundaries.
+    const start =
+      timespan === 'day' ? from : Math.floor(from / durationMs) * durationMs;
 
     const { data } = await this.client<MassiveResponse>({
-      url: `/v2/aggs/ticker/${ticker}/range/${multiplier}/${timespan}/${from}/${to}`,
+      url: `/v2/aggs/ticker/${ticker}/range/${multiplier}/${timespan}/${start}/${to}`,
       params: {
         adjusted: true,
         sort: 'asc',
