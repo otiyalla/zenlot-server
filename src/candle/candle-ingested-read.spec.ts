@@ -159,6 +159,23 @@ describe('reads with background ingestion', () => {
     expect(fetchCandles).toHaveBeenCalled();
   });
 
+  it.each([
+    ['refreshed before the close', Date.UTC(2026, 11, 11, 21, 55)],
+    ['never refreshed', undefined],
+  ])('leaves the final bar due after a history fill: %s', async (_name, at) => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 11, 22, 2));
+    const { service, series, fetchCandles } = fixture(
+      bars(Date.UTC(2026, 11, 11, 21), 20),
+      at === undefined ? undefined : { at, ok: true },
+    );
+
+    await service.getCandles(query);
+
+    expect(fetchCandles).toHaveBeenCalled();
+    expect(series.touch).toHaveBeenCalled();
+    expect(series.markRefreshed).not.toHaveBeenCalled();
+  });
+
   it('fetches a missing bar at the end of a recent historical window', async () => {
     const to = thisBar - HOUR;
     const stored = bars(thisBar).filter((bar) => +bar.ts !== to);

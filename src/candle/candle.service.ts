@@ -330,7 +330,11 @@ export class CandleService {
       if (live && fetched.candles.length) {
         // Register only once fetched, or a sweep would see a never-refreshed
         // series and download the same window alongside this request.
-        await registry.markRefreshed(key, fetched.stale !== true);
+        // With bars already stored, the request may only have added history, so
+        // whether the newest ones are due stays the job's call.
+        if (!existing.length) {
+          await registry.markRefreshed(key, fetched.stale !== true);
+        }
         await registry.touch(key, now);
       }
       return fetched;
