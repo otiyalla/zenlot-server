@@ -8,8 +8,8 @@ import {
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import axios from 'axios';
-import { Prisma } from '../../prisma/generated/prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { Prisma, PrismaClient } from '../../prisma/generated/prisma/client';
+import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
 import {
   Candle,
   CANDLE_PROVIDERS,
@@ -148,7 +148,9 @@ export class CandleService {
   private allowance = { granted: 0, denied: 0 };
 
   constructor(
-    private readonly prisma: PrismaService,
+    // Charts read and write hundreds of bars at a time, so they skip Accelerate
+    // whenever BACKGROUND_DATABASE_URL is set.
+    @Inject(BACKGROUND_PRISMA) private readonly prisma: PrismaClient,
     @Inject(CANDLE_PROVIDERS)
     private readonly providers: CandleProvider[],
     private readonly budget: ProviderBudget = new ProviderBudget(),

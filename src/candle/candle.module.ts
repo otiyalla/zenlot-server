@@ -4,7 +4,6 @@ import { Module } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
 import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
-import { PrismaService } from '../prisma/prisma.service';
 import { ActiveSeries } from './ingestion/active-series';
 import { CandleIngestionProcessor } from './ingestion/candle-ingestion.processor';
 import {
@@ -59,10 +58,10 @@ import { SocketSessionModule } from '../auth/socket-session.module';
     },
     CandleService,
     {
-      // The job's own instance, writing through the background connection and
-      // without a registry, so it always takes the read-through path. The call
-      // allowance is built here, not registered: Nest would otherwise inject it
-      // into the CandleService above and limit chart requests too.
+      // The job's own instance, without a registry, so it always takes the
+      // read-through path. The call allowance is built here, not registered:
+      // Nest would otherwise inject it into the CandleService above and limit
+      // chart requests too.
       provide: CANDLE_INGESTOR,
       inject: [
         BACKGROUND_PRISMA,
@@ -77,7 +76,7 @@ import { SocketSessionModule } from '../auth/socket-session.module';
         queue: Queue,
       ) =>
         new CandleService(
-          prisma as PrismaService,
+          prisma,
           providers,
           budget,
           undefined,
