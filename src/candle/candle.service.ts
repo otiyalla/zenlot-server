@@ -103,6 +103,8 @@ const RECOVERY_CACHE_SIZE = 2_000;
 const RECOVERY_CONFIRMATIONS = 2;
 
 const INTERIOR_RETRY_MS = 60 * 60 * 1000;
+/** Wait after a grid repair got no answer, past a rate limit's cooldown. */
+const FAILED_GRID_RETRY_MS = 2 * 60_000;
 const MAX_INTERIOR_FILLS = 3;
 const MAX_INTERIOR_RETRY_KEYS = 2_000;
 
@@ -734,13 +736,10 @@ export class CandleService {
     const offGrid = existing.filter((bar) => isOffGrid(bar.ts, barMs));
     const last = offGrid.at(-1);
     // Keyed on the last one: the first changes as a live window moves on.
-    if (
-      !last ||
-      !this.claimRepair(`${pair}:${timeframe}:${source}:grid:${last.ts}`, now)
-    ) {
-      return existing;
-    }
-    await this.fillGap(
+    if (!last) return existing;
+    const key = `${pair}:${timeframe}:${source}:grid:${last.ts}`;
+    if (!this.claimRepair(key, now)) return existing;
+    const fill = await this.fillGap(
       pair,
       timeframe,
       Math.floor(offGrid[0].ts / barMs) * barMs,
@@ -748,6 +747,10 @@ export class CandleService {
       source,
       true,
     );
+    if (fill.failed) {
+      this.interiorRetry.set(key, now + FAILED_GRID_RETRY_MS);
+      return existing;
+    }
     return this.readRange(pair, timeframe, from, to, source);
   }
 

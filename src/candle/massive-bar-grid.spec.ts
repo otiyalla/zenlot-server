@@ -164,7 +164,7 @@ describe('charts with stored Massive bars that are off the grid', () => {
     },
   );
 
-  it('keeps them when no replacement can be fetched, and asks once', async () => {
+  it('keeps them when no replacement can be fetched, without asking at once', async () => {
     const old = [at(9, 7), at(9, 22), at(9, 37), at(9, 52)];
     const { load, request } = setup(old.map(row));
     request.mockRejectedValue(new Error('provider down'));
@@ -173,6 +173,23 @@ describe('charts with stored Massive bars that are off the grid', () => {
     await expect(load(...window)).resolves.toEqual(old);
     await expect(load(...window)).resolves.toEqual(old);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again a few minutes after a rate limit', async () => {
+    const old = [at(9, 7), at(9, 22), at(9, 37), at(9, 52)];
+    const { load, request } = setup(old.map(row));
+    request.mockRejectedValueOnce(new Error('rate limited'));
+
+    const window = [at(9), at(10)] as const;
+    await expect(load(...window)).resolves.toEqual(old);
+    jest.spyOn(Date, 'now').mockReturnValue(now + 3 * MINUTE);
+    await expect(load(...window)).resolves.toEqual([
+      at(9),
+      at(9, 15),
+      at(9, 30),
+      at(9, 45),
+      at(10),
+    ]);
   });
 
   it('replaces only what a partial answer covers', async () => {
