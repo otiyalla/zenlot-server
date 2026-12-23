@@ -10,6 +10,7 @@ import { CandleIngestionProcessor } from './ingestion/candle-ingestion.processor
 import {
   CANDLE_INGEST_QUEUE,
   CANDLE_INGESTOR,
+  isBackgroundIngestionEnabled,
 } from './ingestion/ingestion.config';
 import { ProviderBudget } from './util/provider-budget';
 import { CandleController } from './candle.controller';
@@ -84,7 +85,24 @@ import { SocketSessionModule } from '../auth/socket-session.module';
         ),
     },
     ActiveSeries,
-    CandleIngestionProcessor,
+    {
+      // Nest starts a worker, with its own blocking Redis connection, for every
+      // processor instance, so there is none while the flag is off. Checked in
+      // a factory because .env files are not loaded yet at import time.
+      provide: CandleIngestionProcessor,
+      inject: [
+        getQueueToken(CANDLE_INGEST_QUEUE),
+        CANDLE_INGESTOR,
+        ActiveSeries,
+        CandleLiveService,
+      ],
+      useFactory: (
+        ...deps: ConstructorParameters<typeof CandleIngestionProcessor>
+      ) =>
+        isBackgroundIngestionEnabled()
+          ? new CandleIngestionProcessor(...deps)
+          : null,
+    },
     CandleLiveService,
     CandleGateway,
   ],

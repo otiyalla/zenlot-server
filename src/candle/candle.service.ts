@@ -207,8 +207,12 @@ export class CandleService {
   ): Promise<RefreshResult> {
     this.allowance = { granted: 0, denied: 0 };
     if (await this.fetchNewest(symbol, timeframe)) return 'refreshed';
-    const { granted, denied } = this.allowance;
-    return denied > 0 && granted === 0 ? 'deferred' : 'failed';
+    return this.allowanceSpent() ? 'deferred' : 'failed';
+  }
+
+  /** Whether this refresh was stopped by our own limit, not by a provider. */
+  private allowanceSpent(): boolean {
+    return this.allowance.denied > 0 && this.allowance.granted === 0;
   }
 
   /** Returns false when the data could not be brought up to date. */
@@ -728,6 +732,9 @@ export class CandleService {
       return readFreshSeries(recovered ?? result.source);
     }
     for (const provider of candidates) {
+      // Our own limit says nothing about the provider's health: keep the feed
+      // and let the next sweep ask again.
+      if (this.allowanceSpent()) break;
       if (provider.source === active?.source) continue;
       const backup = await this.fetchFromProviders(
         pair,
@@ -791,6 +798,7 @@ export class CandleService {
       const oldest = this.recovery.keys().next();
       if (!oldest.done) this.recovery.delete(oldest.value);
     }
+    const denied = this.allowance.denied;
     const probe = await this.fetchFromProviders(
       pair,
       timeframe,
@@ -798,6 +806,8 @@ export class CandleService {
       now,
       primary,
     );
+    // Never asked, so it neither passed nor failed the probe.
+    if (this.allowance.denied > denied) return;
     const successes =
       probe && complete(probe.candles) ? (state?.successes ?? 0) + 1 : 0;
     this.recovery.set(key, { nextAt: now + RECOVERY_PROBE_MS, successes });
@@ -994,6 +1004,7 @@ export class CandleService {
       if (this.ingestionBudget) {
         if (!(await this.ingestionBudget.reserve(provider.source))) {
           this.allowance.denied++;
+          if (this.allowanceSpent()) return null;
           continue;
         }
         this.allowance.granted++;

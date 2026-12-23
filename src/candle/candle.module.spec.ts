@@ -19,7 +19,11 @@ import { ProviderBudget } from './util/provider-budget';
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
 describe('CandleModule', () => {
-  it('limits background refreshes only, never chart requests', async () => {
+  afterEach(() => {
+    delete process.env.CANDLE_BACKGROUND_INGESTION;
+  });
+
+  async function setup() {
     const evalCommand = jest.fn().mockResolvedValue(0);
     const queue = {
       client: Promise.resolve({ eval: evalCommand }),
@@ -35,7 +39,7 @@ describe('CandleModule', () => {
     // The module's own registrations, minus the parts needing live services.
     const providers = (
       Reflect.getMetadata(MODULE_METADATA.PROVIDERS, CandleModule) as Provider[]
-    ).filter((p) => p !== CandleGateway && p !== CandleIngestionProcessor);
+    ).filter((p) => p !== CandleGateway);
     const module = await Test.createTestingModule({
       providers: [
         ...providers,
@@ -49,6 +53,25 @@ describe('CandleModule', () => {
       .overrideProvider(CANDLE_PROVIDERS)
       .useValue([{ source: 'massive', isConfigured: () => true, fetchCandles }])
       .compile();
+    return { module, fetchCandles, evalCommand };
+  }
+
+  // Nest opens a worker connection for every processor instance it finds.
+  it.each([
+    [undefined, false],
+    ['false', false],
+    ['true', true],
+  ])('with the flag %s, creates a queue worker: %s', async (flag, created) => {
+    if (flag) process.env.CANDLE_BACKGROUND_INGESTION = flag;
+    const { module } = await setup();
+
+    const processor = module.get<unknown>(CandleIngestionProcessor);
+
+    expect(processor instanceof CandleIngestionProcessor).toBe(created);
+  });
+
+  it('limits background refreshes only, never chart requests', async () => {
+    const { module, fetchCandles, evalCommand } = await setup();
 
     await module
       .get(CandleService)

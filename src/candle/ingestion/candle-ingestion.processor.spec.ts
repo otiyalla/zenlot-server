@@ -18,7 +18,6 @@ function fixture(
   const queue = {
     setGlobalConcurrency: jest.fn().mockResolvedValue(1),
     upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
-    removeJobScheduler: jest.fn().mockResolvedValue(true),
   };
   const refreshSeries = jest.fn(
     (_pair: string): Promise<RefreshResult> => Promise.resolve('refreshed'),
@@ -42,11 +41,9 @@ function fixture(
 
 describe('CandleIngestionProcessor', () => {
   beforeEach(() => {
-    process.env.CANDLE_BACKGROUND_INGESTION = 'true';
     jest.spyOn(Date, 'now').mockReturnValue(now);
   });
   afterEach(() => {
-    delete process.env.CANDLE_BACKGROUND_INGESTION;
     delete process.env.CANDLE_INGEST_CALLS_PER_MINUTE;
     jest.restoreAllMocks();
   });
@@ -119,17 +116,5 @@ describe('CandleIngestionProcessor', () => {
       { every: MINUTE },
       expect.objectContaining({ name: 'sweep' }),
     );
-  });
-
-  it('removes the schedule and does nothing when disabled', async () => {
-    delete process.env.CANDLE_BACKGROUND_INGESTION;
-    const { processor, queue, series } = fixture([s('EURUSD')]);
-
-    await processor.onModuleInit();
-    await processor.process();
-
-    expect(queue.removeJobScheduler).toHaveBeenCalledWith('candle-sweep');
-    expect(queue.upsertJobScheduler).not.toHaveBeenCalled();
-    expect(series.list).not.toHaveBeenCalled();
   });
 });

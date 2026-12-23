@@ -5,11 +5,7 @@ import { Queue } from 'bullmq';
 import { CandleLiveService } from '../candle-live.service';
 import { CandleService } from '../candle.service';
 import { ActiveSeries, Series, seriesMember } from './active-series';
-import {
-  CANDLE_INGEST_QUEUE,
-  CANDLE_INGESTOR,
-  isBackgroundIngestionEnabled,
-} from './ingestion.config';
+import { CANDLE_INGEST_QUEUE, CANDLE_INGESTOR } from './ingestion.config';
 import { isDue } from './schedule';
 
 const SCHEDULER_ID = 'candle-sweep';
@@ -19,6 +15,10 @@ const SWEEP_EVERY_MS = 60_000;
  * Keeps active candle series warm so chart reads don't call providers. One
  * sweep job (concurrency 1) refreshes due series in turn, watched ones first,
  * and reserves the shared per-provider allowance before every upstream call.
+ *
+ * Only created when background ingestion is enabled (see CandleModule). Nothing
+ * removes the schedule when it is switched off, because other replicas may
+ * still use it. Without a worker it is one waiting job that never runs.
  */
 @Processor(CANDLE_INGEST_QUEUE)
 export class CandleIngestionProcessor
@@ -38,11 +38,6 @@ export class CandleIngestionProcessor
 
   async onModuleInit(): Promise<void> {
     try {
-      if (!isBackgroundIngestionEnabled()) {
-        // Clean up after the flag is switched off.
-        await this.queue.removeJobScheduler(SCHEDULER_ID);
-        return;
-      }
       await this.queue.setGlobalConcurrency(1);
       await this.queue.upsertJobScheduler(
         SCHEDULER_ID,
@@ -63,7 +58,6 @@ export class CandleIngestionProcessor
   }
 
   async process(): Promise<void> {
-    if (!isBackgroundIngestionEnabled()) return;
     const now = Date.now();
     const watched = new Map(
       [...(await this.series.watched(now)), ...this.live.watched()].map(

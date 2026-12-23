@@ -139,4 +139,7 @@ reads stored bars. A request still fetches history that was never stored.
   If Redis is unavailable, background workers skip upstream calls.
 - Stored bars that are behind are returned with `stale: true`.
 - Job writes use `BACKGROUND_DATABASE_URL` when it is set.
-- The queue's worker holds one Redis connection even with the flag off.
+- The queue's worker, and its Redis connection, exist only with the flag on.
+  Switching it off leaves the schedule in Redis, where it does nothing until an
+  enabled server picks it up again.
+- Running out of this allowance never switches a chart to a backup provider.
