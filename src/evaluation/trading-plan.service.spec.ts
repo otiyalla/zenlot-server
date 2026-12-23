@@ -1,3 +1,4 @@
+import { AnalyticsService } from '../analytics/analytics.service';
 import { TradingPlanService } from './trading-plan.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpsertTradingPlanDto } from './dto/upsert-trading-plan.dto';
@@ -41,6 +42,8 @@ describe('TradingPlanService', () => {
   let txUpdate: jest.Mock;
   let txCreate: jest.Mock;
   let service: TradingPlanService;
+  let trackEvent: jest.Mock;
+  let transaction: jest.Mock;
 
   beforeEach(() => {
     findFirst = jest.fn();
@@ -55,14 +58,18 @@ describe('TradingPlanService', () => {
         create: txCreate,
       },
     };
+    transaction = jest
+      .fn()
+      .mockImplementation((cb: (t: unknown) => unknown) => cb(tx));
     const prisma = {
       tradingPlan: { findFirst },
-      $transaction: jest
-        .fn()
-        .mockImplementation((cb: (t: unknown) => unknown) => cb(tx)),
+      $transaction: transaction,
     } as unknown as PrismaService;
 
-    service = new TradingPlanService(prisma);
+    trackEvent = jest.fn();
+    service = new TradingPlanService(prisma, {
+      trackEvent,
+    } as unknown as AnalyticsService);
   });
 
   it('returns null when the user has no current plan', async () => {
@@ -93,6 +100,30 @@ describe('TradingPlanService', () => {
       (txCreate.mock.calls[0][0] as { data: { version: number } }).data.version,
     ).toBe(1);
     expect(plan.version).toBe(1);
+    expect(trackEvent.mock.calls).toEqual([
+      ['trading_plan_first_saved', USER_ID],
+    ]);
+  });
+
+  it('does not count a first plan if the transaction fails to commit', async () => {
+    txFindFirst.mockResolvedValue(null);
+    txCreate.mockResolvedValue(storedRow({ version: 1 }));
+    transaction.mockImplementationOnce(async (cb: (t: unknown) => unknown) => {
+      await cb({
+        tradingPlan: {
+          findFirst: txFindFirst,
+          update: txUpdate,
+          create: txCreate,
+        },
+      });
+      throw new Error('Commit failed');
+    });
+
+    await expect(service.savePlan(USER_ID, dto)).rejects.toThrow(
+      'Commit failed',
+    );
+    expect(txCreate).toHaveBeenCalled();
+    expect(trackEvent).not.toHaveBeenCalled();
   });
 
   it('marks the previous plan not-current and bumps the version', async () => {
@@ -110,6 +141,7 @@ describe('TradingPlanService', () => {
       data: { version: number; isCurrent: boolean };
     };
     expect(createArg.data.version).toBe(2);
+    expect(trackEvent).not.toHaveBeenCalled();
     expect(createArg.data.isCurrent).toBe(true);
   });
 });

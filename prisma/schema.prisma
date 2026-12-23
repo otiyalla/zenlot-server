@@ -173,6 +173,12 @@ model user {
   togglePipValue               Boolean                 @default(false)
   refreshTokens                RefreshToken[]
   passwordResetTokens          PasswordResetToken[]
+  emailChange                  AccountEmailChange?
+  emailChangeRate              AccountEmailChangeRate?
+  accountRecoveryCode          AccountRecoveryCode?
+  accountRecoveryCase          AccountRecoveryCase?
+  accountRecoveryCodeCandidate AccountRecoveryCodeCandidate?
+  recoverySetupPrompt          RecoverySetupPrompt?
   auditLogs                    auditLog[]
   riskProfile                  riskProfile?
   drawdownState                drawdownState?
@@ -182,6 +188,7 @@ model user {
   emailVerified                Boolean                 @default(false)
   emailVerificationToken       String?
   emailVerificationTokenExpiry DateTime?
+  currentEmailVerification     CurrentEmailVerification?
   pushTokens                   pushToken[]
   notificationPreference       notificationPreference?
   tradingPlans                 tradingPlan[]
@@ -289,6 +296,34 @@ model PasswordResetToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+  @@index([expiresAt])
+}
+
+/// Short-lived, account- and session-version-bound confirmation challenge.
+model AccountEmailChange {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  oldEmail    String   @db.VarChar(256)
+  newEmail    String   @db.VarChar(256)
+  authVersion Int
+  codeDigest  String
+  attempts    Int      @default(0)
+  requestedAt DateTime
+  expiresAt   DateTime
+  requestIp   String?  @db.VarChar(45)
+  location    String?  @db.VarChar(200)
+
+  @@index([expiresAt])
+}
+
+/// Shared per-account password challenge throttle, including invalid requests.
+model AccountEmailChangeRate {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startsAt    DateTime
+  attempts    Int
+  expiresAt   DateTime
+
   @@index([expiresAt])
 }
 
@@ -543,4 +578,62 @@ model behavioralReport {
   generatedAt    DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Per-account opt-out from the one-time recovery setup guidance.
+model RecoverySetupPrompt {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  dismissedAt DateTime @default(now())
+}
+
+model AccountRecoveryCode {
+  userId String @id
+  user   user   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  digest String
+}
+
+model AccountRecoveryCase {
+  id          String   @id
+  userId      String   @unique
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actorId     String
+  oldEmail    String   @db.VarChar(256)
+  newEmail    String   @db.VarChar(256)
+  authVersion Int
+  otpDigest   String?
+  otpDeliveryLeaseUntil DateTime?
+  otpDeliveredAt DateTime?
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+
+model AccountRecoveryCodeCandidate {
+  userId      String   @id
+  user        user     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  digest      String
+  authVersion Int
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+/// Rate window and pending current-inbox proof; a password or code is never stored.
+model CurrentEmailVerification {
+  userId          String    @id
+  user            user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestCount    Int
+  windowExpiresAt DateTime
+  email           String?   @db.VarChar(256)
+  authVersion     Int?
+  codeDigest      String?   @db.VarChar(64)
+  issuedAt        DateTime?
+  codeExpiresAt   DateTime?
+  deliveredAt     DateTime?
+  attempts        Int       @default(0)
+
+  @@index([windowExpiresAt])
 }

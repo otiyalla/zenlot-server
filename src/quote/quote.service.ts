@@ -13,6 +13,8 @@ import {
   FX_QUOTE,
 } from './interface/quote.interface';
 
+import { isProviderError, providerError } from './provider-error';
+
 const forex_url = 'https://financialmodelingprep.com/stable';
 
 @Injectable()
@@ -81,11 +83,23 @@ export class QuoteService {
       });
       return data;
     } catch (error) {
-      console.log('error: ', error);
-      this.logger.error('Error fetching available forex', error);
-      Sentry.captureException(error, { extra: { context: 'getFMPList' } });
-      throw new Error('Failed to fetch available forex');
+      throw this.reportProviderError(
+        'FMP forex list request failed',
+        'getFMPList',
+        error,
+      );
     }
+  }
+
+  private reportProviderError(
+    operation: string,
+    context: string,
+    error: unknown,
+  ): Error {
+    const failure = providerError(operation, error);
+    this.logger.error(failure.message);
+    Sentry.captureException(failure, { extra: { context } });
+    return failure;
   }
 
   // This service can be expanded to include methods for fetching quotes, processing data, etc.
@@ -138,10 +152,13 @@ export class QuoteService {
             return this.availableForexCache;
           }
 
-          this.logger.error('Error fetching available forex', error);
-          Sentry.captureException(error, {
-            extra: { context: 'getAvailableForex' },
-          });
+          if (!isProviderError(error)) {
+            this.reportProviderError(
+              'Forex list unavailable',
+              'getAvailableForex',
+              error,
+            );
+          }
           throw new Error('Failed to fetch available forex');
         } finally {
           this.availableForexRequest = null;
@@ -165,10 +182,11 @@ export class QuoteService {
       return await this.getAvailableForex();
     } catch (error) {
       if (!this.availableForexCache) {
-        this.logger.error('Error fetching available forex', error);
-        Sentry.captureException(error, {
-          extra: { context: 'refreshAvailableForex' },
-        });
+        this.reportProviderError(
+          'Forex list refresh failed',
+          'refreshAvailableForex',
+          error,
+        );
         throw new Error('Failed to fetch available forex');
       }
 
@@ -185,14 +203,12 @@ export class QuoteService {
     );
   }
 
-  async quote(symbol: string) {
+  async quote(_symbol: string) {
     try {
       const data = await this.getAvailableForex();
       return data;
     } catch (error) {
-      this.logger.error(`Error fetching price for ${symbol}`, error);
-      Sentry.captureException(error, { extra: { symbol, context: 'quote' } });
-      throw error; // Re-throw to let Bull handle retries or failures
+      throw this.reportProviderError('Quote request failed', 'quote', error);
     }
   }
 
@@ -203,14 +219,11 @@ export class QuoteService {
     try {
       return await this.fxMarketQuote.getMarketQuote(symbol as Currencies);
     } catch (error) {
-      this.logger.error(
-        `Error fetching market quote for ${symbol.base}/${symbol.quote}`,
+      throw this.reportProviderError(
+        'Market quote request failed',
+        'getMarketQuote',
         error,
       );
-      Sentry.captureException(error, {
-        extra: { symbol, context: 'getMarketQuote' },
-      });
-      throw error;
     }
   }
 
@@ -238,12 +251,7 @@ export class QuoteService {
         );
       return { price: Number(cleanPrice) };
     } catch (error) {
-      this.logger.error(
-        `Error fetching price for ${symbol.base}/${symbol.quote}`,
-        error,
-      );
-      Sentry.captureException(error, { extra: { symbol, context: 'fx rate' } });
-      throw error;
+      throw this.reportProviderError('FX rate request failed', 'fxRate', error);
     }
   }
 

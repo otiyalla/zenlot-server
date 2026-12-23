@@ -7,8 +7,9 @@ import {
   Patch,
   Request,
   ParseUUIDPipe,
-  ForbiddenException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { assertAdminManagementAccess } from '../admin/admin-management.guard';
 import { FeedbackService } from './feedback.service';
 import { CreateFeedbackDto } from './dto/create-feedback.dto';
 import { UpdateFeedbackStatusDto } from './dto/update-feedback-status.dto';
@@ -25,7 +26,10 @@ import {
 @ApiTags('Feedback')
 @Controller('feedback')
 export class FeedbackController {
-  constructor(private readonly feedbackService: FeedbackService) {}
+  constructor(
+    private readonly feedbackService: FeedbackService,
+    private readonly config: ConfigService,
+  ) {}
 
   @Post()
   @Public()
@@ -37,7 +41,11 @@ export class FeedbackController {
   ): Promise<unknown> {
     const ipAddress = req.ip;
     const authenticatedUserId = req.user?.id;
-    return this.feedbackService.submitFeedback(dto, ipAddress, authenticatedUserId);
+    return this.feedbackService.submitFeedback(
+      dto,
+      ipAddress,
+      authenticatedUserId,
+    );
   }
 
   @Get()
@@ -61,9 +69,7 @@ export class FeedbackController {
     @Body() body: UpdateFeedbackStatusDto,
     @Request() req: AuthenticatedRequest,
   ) {
-    if (req.user?.role !== 'admin') {
-      throw new ForbiddenException('Only admins can update feedback status');
-    }
+    assertAdminManagementAccess(this.config, req.user);
     return this.feedbackService.updateFeedbackStatus(feedbackId, body.status);
   }
 }

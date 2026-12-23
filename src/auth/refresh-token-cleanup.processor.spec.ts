@@ -8,6 +8,11 @@ import {
 describe('RefreshTokenCleanupProcessor', () => {
   const setup = () => {
     const prisma = {
+      accountEmailChange: { deleteMany: jest.fn() },
+      accountRecoveryCodeCandidate: { deleteMany: jest.fn() },
+      accountRecoveryCase: { deleteMany: jest.fn() },
+      accountEmailChangeRate: { deleteMany: jest.fn() },
+      currentEmailVerification: { deleteMany: jest.fn() },
       refreshToken: { deleteMany: jest.fn().mockResolvedValue({ count: 4 }) },
       passwordResetToken: {
         deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
@@ -65,5 +70,26 @@ describe('RefreshTokenCleanupProcessor', () => {
     const [{ where: refreshWhere }] = prisma.refreshToken.deleteMany.mock
       .calls[0] as [{ where: { expiresAt: { lt: Date } } }];
     expect(where.expiresAt.lt).toBe(refreshWhere.expiresAt.lt);
+    expect(prisma.accountEmailChange.deleteMany).toHaveBeenCalledWith({
+      where,
+    });
+    expect(prisma.accountRecoveryCodeCandidate.deleteMany).toHaveBeenCalledWith(
+      { where },
+    );
+    expect(prisma.accountRecoveryCase.deleteMany).toHaveBeenCalledWith({
+      where,
+    });
+    expect(prisma.accountEmailChangeRate.deleteMany).toHaveBeenCalledWith({
+      where,
+    });
+    expect(prisma.currentEmailVerification.deleteMany).toHaveBeenCalledWith({
+      where: {
+        windowExpiresAt: { lt: where.expiresAt.lt },
+        OR: [
+          { codeExpiresAt: null },
+          { codeExpiresAt: { lt: where.expiresAt.lt } },
+        ],
+      },
+    });
   });
 });
