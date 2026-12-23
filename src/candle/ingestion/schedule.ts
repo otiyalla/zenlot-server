@@ -1,4 +1,4 @@
-import { isRegularlyClosed } from '../util/gap-detection.util';
+import { isRegularlyClosed, isSameClosure } from '../util/gap-detection.util';
 import { timeframeSpec } from '../util/timeframe.util';
 import { RefreshState, Series } from './active-series';
 
@@ -17,12 +17,9 @@ export function isDue(
 ): boolean {
   if (!state) return true;
   if (!state.ok) return now - state.at >= RETRY_MS;
-  // A successful refresh once the market has been closed for the grace period
-  // settles the last bar; an earlier one may have caught it unfinished.
-  if (
-    isRegularlyClosed(series.pair, now) &&
-    isRegularlyClosed(series.pair, state.at - BAR_CLOSE_GRACE_MS)
-  ) {
+  // A successful refresh once this closure has lasted the grace period settles
+  // the last bar; an earlier one may have caught it unfinished.
+  if (isSameClosure(series.pair, state.at - BAR_CLOSE_GRACE_MS, now)) {
     return false;
   }
   // The weekend close cuts the last H4 and D1 bars short of their boundary.

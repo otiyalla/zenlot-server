@@ -171,3 +171,33 @@ it('requests padded exchange-date labels for Twelve Data daily bars and clips to
     },
   });
 });
+
+describe('Massive bar start times', () => {
+  const at = (hour: number, minute: number, second = 0) =>
+    Date.UTC(2026, 11, 1, hour, minute, second);
+
+  it.each([
+    ['M15', '15/minute', at(12, 7, 34), at(12, 0)],
+    ['M15', '15/minute', at(12, 15), at(12, 15)],
+    ['H1', '1/hour', at(12, 7, 34), at(12, 0)],
+    ['H4', '4/hour', at(14, 7, 34), at(12, 0)],
+    ['D1', '1/day', at(14, 7, 34), at(14, 7, 34)],
+  ] as const)(
+    'requests %s bars (%s) on the bar grid',
+    async (timeframe, range, requested, start) => {
+      const request = jest.fn().mockResolvedValue({ data: { results: [] } });
+      jest.spyOn(axios, 'create').mockReturnValue(request as never);
+      const provider = new MassiveCandleProvider(
+        config({ MASSIVE_API_KEY: 'fixture-key' }),
+      );
+
+      await provider.fetchCandles('EURUSD', timeframe, requested, at(20, 3));
+
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: `/v2/aggs/ticker/C:EURUSD/range/${range}/${start}/${at(20, 3)}`,
+        }),
+      );
+    },
+  );
+});

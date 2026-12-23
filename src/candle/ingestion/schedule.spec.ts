@@ -67,4 +67,17 @@ describe('isDue', () => {
     expect(isDue(series, ok(fridayOpen), true, saturday)).toBe(true);
     expect(isDue(series, ok(saturday - HOUR), true, saturday)).toBe(false);
   });
+
+  it('does not let an earlier closure settle the current one', () => {
+    const saturday = Date.UTC(2026, 11, 12, 12);
+    const lastWeekend = ok(saturday - 7 * 24 * HOUR);
+    expect(isDue(series, lastWeekend, true, saturday)).toBe(true);
+    // Gold also closes from 22:00 to 23:00 UTC every weekday.
+    const gold = { pair: 'XAUUSD', timeframe: 'H1' as const };
+    const dailyBreak = Date.UTC(2026, 11, 9, 22, 30);
+    const yesterday = ok(dailyBreak - 24 * HOUR);
+    expect(isDue(gold, yesterday, false, dailyBreak)).toBe(true);
+    const settled = ok(dailyBreak - 20 * MINUTE);
+    expect(isDue(gold, settled, true, dailyBreak)).toBe(false);
+  });
 });
