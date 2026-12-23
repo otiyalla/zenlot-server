@@ -161,12 +161,65 @@ describe('candle refresh', () => {
     },
   );
 
-  it('does not mark data stale when the provider simply has no new bars', async () => {
-    const { service, fetchCandles } = fixture([row(now - 2 * H4)]);
+  it('does not mark data stale before a new bar is due', async () => {
+    const { service, fetchCandles } = fixture([row(now - H4)]);
     fetchCandles.mockResolvedValue([]);
 
     await expect(service.getCandles(query)).resolves.toMatchObject({
       stale: false,
+    });
+  });
+
+  describe('when the provider answers with only old bars', () => {
+    const old = now - 5 * H4;
+
+    it('marks the chart stale until a fresh bar arrives', async () => {
+      const { service, fetchCandles } = fixture();
+      fetchCandles.mockResolvedValueOnce([bar(old - H4), bar(old)]);
+
+      const outdated = await service.getCandles(query);
+      expect(outdated.candles.at(-1)?.time).toBe(old / 1000);
+      expect(outdated.stale).toBe(true);
+
+      const recovered = await service.getCandles(query);
+      expect(recovered.candles.at(-1)?.time).toBe(now / 1000);
+      expect(recovered.stale).toBe(false);
+    });
+
+    it('tells live subscribers, with the last stored bar', async () => {
+      const { service, fetchCandles } = fixture([row(old)]);
+      fetchCandles.mockResolvedValueOnce([]);
+
+      await expect(
+        service.getLiveUpdate('USDCAD', 'H4'),
+      ).resolves.toMatchObject({ bar: { time: old / 1000 }, stale: true });
+      await expect(
+        service.getLiveUpdate('USDCAD', 'H4'),
+      ).resolves.toMatchObject({ bar: { time: now / 1000 }, stale: false });
+    });
+
+    it.each([
+      ["Friday's last bar", Date.UTC(2026, 11, 11, 20), false],
+      ['a bar from before the close', Date.UTC(2026, 11, 11, 8), true],
+    ])('over a weekend with %s', async (_name, last, stale) => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 12, 12));
+      const { service, fetchCandles } = fixture([row(last)]);
+      fetchCandles.mockResolvedValue([]);
+
+      await expect(service.getCandles(query)).resolves.toMatchObject({ stale });
+    });
+
+    it('says nothing about freshness for a historical window', async () => {
+      const { service, fetchCandles } = fixture([row(old)]);
+      fetchCandles.mockResolvedValue([]);
+
+      const result = await service.getCandles({
+        ...query,
+        from: old - 2 * H4,
+        to: old + H4,
+      });
+
+      expect(result).not.toHaveProperty('stale');
     });
   });
 

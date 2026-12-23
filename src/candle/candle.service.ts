@@ -441,16 +441,30 @@ export class CandleService {
     state: RefreshState | undefined,
     now: number,
   ): boolean {
-    const barMs = timeframeSpec(timeframe).durationMs;
     const last = bars.at(-1);
     if (!last || !state?.ok) return true;
-    const expected = now - NEW_BAR_GRACE_MS;
-    if (this.hasTradingSlot(pair, last.ts + barMs, expected, barMs, expected)) {
-      return true;
-    }
+    if (this.isOutdated(pair, timeframe, last, now)) return true;
     const closed =
       isRegularlyClosed(pair, now) && isRegularlyClosed(pair, state.at);
     return !closed && now - state.at > MAX_INGEST_AGE_MS;
+  }
+
+  /** Whether the market has traded long enough since `last` for a newer bar. */
+  private isOutdated(
+    pair: string,
+    timeframe: Timeframe,
+    last: Candle,
+    now: number,
+  ): boolean {
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const expected = now - NEW_BAR_GRACE_MS;
+    return this.hasTradingSlot(
+      pair,
+      last.ts + barMs,
+      expected,
+      barMs,
+      expected,
+    );
   }
 
   /**
@@ -557,19 +571,23 @@ export class CandleService {
         existing,
       );
     }
-    return this.toSeries(
-      pair,
-      timeframe,
-      existing,
-      source,
-      // Live windows always say so explicitly: clients keep a delayed badge
-      // until they are told `stale: false`.
-      refreshFailed
-        ? true
-        : to >= now - LIVE_WINDOW_TOLERANCE_MS
-          ? false
-          : undefined,
-    );
+    // Live windows always say so explicitly: clients keep a delayed badge
+    // until they are told `stale: false`.
+    let stale =
+      refreshFailed ||
+      (to >= now - LIVE_WINDOW_TOLERANCE_MS ? false : undefined);
+    if (stale === false) {
+      // A provider can answer without an error and still have only old bars.
+      const last =
+        existing.at(-1) ??
+        (source && (await this.lastStoredBar(pair, timeframe, source, to)));
+      if (last && this.isOutdated(pair, timeframe, last, now)) {
+        stale = true;
+        // Subscribers still need a bar to be told it is delayed.
+        if (!existing.length && to - from <= 3 * barMs) existing = [last];
+      }
+    }
+    return this.toSeries(pair, timeframe, existing, source, stale);
   }
 
   private async selectSource(
