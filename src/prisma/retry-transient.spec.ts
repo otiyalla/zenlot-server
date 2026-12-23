@@ -1,6 +1,11 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '../../prisma/generated/prisma/client';
-import { isTransientPrismaError, withTransientRetry } from './retry-transient';
+import {
+  BACKGROUND_RETRY_BUDGET_MS,
+  isTransientPrismaError,
+  RetryAllowance,
+  withTransientRetry,
+} from './retry-transient';
 
 const prismaError = (code: string, meta?: Record<string, unknown>) =>
   new Prisma.PrismaClientKnownRequestError('failed', {
@@ -146,5 +151,127 @@ describe('withTransientRetry', () => {
     await expect(withTransientRetry(operation)).rejects.toBe(error);
     expect(operation).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('withTransientRetry budgets', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  /** Fails with a query timeout after `ms`, as a slow attempt would. */
+  const slowFailure = (ms: number) => () =>
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(prismaError('P6004')), ms),
+    );
+
+  it('stops before a retry that would run past the background budget', async () => {
+    const operation = jest.fn(slowFailure(4_000));
+
+    const result = expect(
+      withTransientRetry(operation, 'job', { allowance: new RetryAllowance() }),
+    ).rejects.toMatchObject({ code: 'P6004' });
+    await jest.runAllTimersAsync();
+    await result;
+
+    // 4s + 125ms + 4s fits in 10s; a third 4s attempt would not.
+    expect(operation).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the total time within the budget', async () => {
+    const startedAt = Date.now();
+    const result = withTransientRetry(slowFailure(3_000), 'job', {
+      allowance: new RetryAllowance(),
+    }).catch(() => undefined);
+    await jest.runAllTimersAsync();
+    await result;
+
+    expect(Date.now() - startedAt).toBeLessThanOrEqual(
+      BACKGROUND_RETRY_BUDGET_MS,
+    );
+  });
+
+  it('honours a shorter budget given by the caller', async () => {
+    const operation = jest.fn(slowFailure(300));
+
+    const result = withTransientRetry(operation, 'job', {
+      budgetMs: 500,
+      allowance: new RetryAllowance(),
+    }).catch(() => undefined);
+    await jest.runAllTimersAsync();
+    await result;
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('RetryAllowance', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-23T00:00:00Z'));
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('hands out its capacity, then fails fast and logs once', () => {
+    const allowance = new RetryAllowance(2, 1);
+
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(false);
+    expect(allowance.tryTake('a')).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      'Retry allowance exhausted on a; failing fast until it refills',
+    );
+  });
+
+  it('refills over time up to its capacity', () => {
+    const allowance = new RetryAllowance(2, 1);
+    allowance.tryTake('a');
+    allowance.tryTake('a');
+
+    jest.advanceTimersByTime(1_000);
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(false);
+
+    jest.advanceTimersByTime(60_000);
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(false);
+  });
+
+  it('is not drained when the clock steps back', () => {
+    const allowance = new RetryAllowance(2, 1);
+    jest.setSystemTime(new Date('2026-12-22T23:00:00Z'));
+
+    expect(allowance.tryTake('a')).toBe(true);
+    expect(allowance.tryTake('a')).toBe(true);
+  });
+
+  it('logs exhaustion again after it has recovered', () => {
+    const allowance = new RetryAllowance(1, 1);
+    allowance.tryTake('a');
+    allowance.tryTake('a');
+    jest.advanceTimersByTime(1_000);
+    allowance.tryTake('a');
+    allowance.tryTake('a');
+
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 });

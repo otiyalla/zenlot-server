@@ -8,7 +8,7 @@ import * as Sentry from '@sentry/nestjs';
 import { PrismaClient, Prisma } from '../../prisma/generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { withAccelerate } from '@prisma/extension-accelerate';
-import { transientRetryExtension } from './retry-transient';
+import { createTransientRetryExtension } from './retry-transient';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit {
@@ -37,7 +37,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
 
     // Every model's reads retry transient Accelerate/connection errors. The
     // extended client forwards to this instance, so its methods still work.
-    return this.$extends(transientRetryExtension) as unknown as PrismaService;
+    return this.$extends(
+      createTransientRetryExtension(),
+    ) as unknown as PrismaService;
   }
 
   async connectAccelerateDb() {

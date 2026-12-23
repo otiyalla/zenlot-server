@@ -6,6 +6,15 @@ import { Prisma } from '../../prisma/generated/prisma/client';
 export const MAX_TRANSIENT_RETRIES = 3;
 const BASE_DELAY_MS = 250;
 
+/**
+ * Total time a read retried by the extension may spend on attempts and backoff.
+ * Kept short because chart and API reads run on the request path.
+ */
+export const FOREGROUND_RETRY_BUDGET_MS = 2_000;
+
+/** Total time a background job's withTransientRetry operation may spend. */
+export const BACKGROUND_RETRY_BUDGET_MS = 10_000;
+
 const logger = new Logger('PrismaTransientRetry');
 
 /**
@@ -145,18 +154,78 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown error';
 }
 
+/**
+ * A token bucket of retries shared by every operation on one client, so a
+ * sustained outage cannot multiply traffic: once it is empty, failures are
+ * returned at once until tokens refill. A retry costs one token.
+ */
+export class RetryAllowance {
+  private tokens: number;
+  private refilledAt = Date.now();
+  private exhaustionLogged = false;
+
+  constructor(
+    private readonly capacity = 10,
+    private readonly refillPerSecond = 1,
+  ) {
+    this.tokens = capacity;
+  }
+
+  /** Takes one token if there is one; logs once each time the bucket runs dry. */
+  tryTake(label: string): boolean {
+    const now = Date.now();
+    this.tokens = Math.min(
+      this.capacity,
+      // Clamped: a clock that steps back must not drain the bucket.
+      this.tokens +
+        (Math.max(0, now - this.refilledAt) / 1000) * this.refillPerSecond,
+    );
+    this.refilledAt = now;
+
+    if (this.tokens >= 1) {
+      this.tokens -= 1;
+      this.exhaustionLogged = false;
+      return true;
+    }
+    if (!this.exhaustionLogged) {
+      this.exhaustionLogged = true;
+      logger.warn(
+        `Retry allowance exhausted on ${label}; failing fast until it refills`,
+      );
+    }
+    return false;
+  }
+}
+
+interface RetryPolicy {
+  label: string;
+  /** Total time for every attempt and backoff together. */
+  budgetMs: number;
+  allowance: RetryAllowance;
+}
+
 async function runWithRetry<T>(
   operation: () => Promise<T>,
-  label: string,
+  { label, budgetMs, allowance }: RetryPolicy,
 ): Promise<T> {
+  const startedAt = Date.now();
   for (let retry = 0; ; retry += 1) {
+    const attemptStartedAt = Date.now();
     try {
       return await operation();
     } catch (error) {
       if (retry >= MAX_TRANSIENT_RETRIES || !isTransientPrismaError(error)) {
         throw error;
       }
+      const now = Date.now();
       const delayMs = transientRetryDelayMs(retry);
+      // A query cannot be cancelled once sent, so assume the next attempt
+      // takes as long as the last one and only start it if both fit.
+      const lastAttemptMs = now - attemptStartedAt;
+      const remainingMs = budgetMs - (now - startedAt);
+      if (delayMs + lastAttemptMs > remainingMs) throw error;
+      if (!allowance.tryTake(label)) throw error;
+
       logger.warn(
         `Transient database error on ${label} (${describeError(error)}); ` +
           `retry ${retry + 1}/${MAX_TRANSIENT_RETRIES} in ${delayMs}ms`,
@@ -166,17 +235,33 @@ async function runWithRetry<T>(
   }
 }
 
+/** Shared by background jobs' compare-and-set writes. */
+const backgroundAllowance = new RetryAllowance();
+
+export interface TransientRetryOptions {
+  budgetMs?: number;
+  allowance?: RetryAllowance;
+}
+
 /**
  * Runs a Prisma operation, retrying transient errors with exponential backoff
- * and jitter. A failed request may still have been applied, so only wrap writes
- * that are safe to repeat (such as a compare-and-set `updateMany`). Reads need
- * no wrapper: transientRetryExtension already retries them.
+ * and jitter, within BACKGROUND_RETRY_BUDGET_MS and a retry allowance shared by
+ * all callers. A failed request may still have been applied, so only wrap
+ * writes that are safe to repeat (such as a compare-and-set `updateMany`).
+ * Reads need no wrapper: the client extension already retries them.
  */
 export function withTransientRetry<T>(
   operation: () => Promise<T>,
   label = 'database operation',
+  options: TransientRetryOptions = {},
 ): Promise<T> {
-  return retryScope.run(true, () => runWithRetry(operation, label));
+  return retryScope.run(true, () =>
+    runWithRetry(operation, {
+      label,
+      budgetMs: options.budgetMs ?? BACKGROUND_RETRY_BUDGET_MS,
+      allowance: options.allowance ?? backgroundAllowance,
+    }),
+  );
 }
 
 interface QueryHookInternals {
@@ -191,25 +276,38 @@ function isInTransaction(params: unknown): boolean {
 
 /**
  * Retries read queries on every model after a transient error (Accelerate 503
- * or Cloudflare 1102, retryable P6xxx codes, dropped connections). Writes,
+ * or Cloudflare 1102, retryable P6xxx codes, dropped connections), within a
+ * total time budget and a retry allowance shared by the whole client. Writes,
  * queries inside a transaction and queries already under withTransientRetry
- * pass straight through.
+ * pass straight through. Give each client its own extension, so one backend's
+ * outage does not use up another's allowance.
  */
-export const transientRetryExtension = Prisma.defineExtension({
-  name: 'transient-retry',
-  query: {
-    $allModels: {
-      $allOperations(params) {
-        const { model, operation, args, query } = params;
-        if (
-          !RETRYABLE_OPERATIONS.has(operation) ||
-          retryScope.getStore() ||
-          isInTransaction(params)
-        ) {
-          return query(args);
-        }
-        return runWithRetry(() => query(args), `${model}.${operation}`);
+export function createTransientRetryExtension(
+  options: TransientRetryOptions = {},
+) {
+  const budgetMs = options.budgetMs ?? FOREGROUND_RETRY_BUDGET_MS;
+  const allowance = options.allowance ?? new RetryAllowance();
+
+  return Prisma.defineExtension({
+    name: 'transient-retry',
+    query: {
+      $allModels: {
+        $allOperations(params) {
+          const { model, operation, args, query } = params;
+          if (
+            !RETRYABLE_OPERATIONS.has(operation) ||
+            retryScope.getStore() ||
+            isInTransaction(params)
+          ) {
+            return query(args);
+          }
+          return runWithRetry(() => query(args), {
+            label: `${model}.${operation}`,
+            budgetMs,
+            allowance,
+          });
+        },
       },
     },
-  },
-});
+  });
+}

@@ -17,8 +17,13 @@ export const CLOUDFLARE_1102 = {
 export const ACCELERATE_TEST_URL =
   'prisma://accelerate.prisma-data.net/?api_key=test';
 
-/** An HTTP reply, or an error for `fetch` to reject with (a dropped socket). */
-export type AccelerateReply = { status: number; body: unknown } | Error;
+/**
+ * An HTTP reply, or an error for `fetch` to reject with (a dropped socket).
+ * `delayMs` holds the reply back, like a query that runs into a timeout.
+ */
+export type AccelerateReply =
+  | { status: number; body: unknown; delayMs?: number }
+  | Error;
 
 export const outage1102: AccelerateReply = {
   status: 503,
@@ -68,7 +73,11 @@ export function stubAccelerate(replies: AccelerateReply[]): {
 
     const reply = replies.shift() ?? new Error('no reply stubbed');
     if (reply instanceof Error) return Promise.reject(reply);
-    return Promise.resolve(Response.json(reply.body, { status: reply.status }));
+    const response = Response.json(reply.body, { status: reply.status });
+    if (!reply.delayMs) return Promise.resolve(response);
+    return new Promise<Response>((resolve) =>
+      setTimeout(() => resolve(response), reply.delayMs),
+    );
   }) as unknown as typeof fetch;
 
   return {

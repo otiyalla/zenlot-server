@@ -190,6 +190,49 @@ describe('transientRetryExtension', () => {
     });
   });
 
+  describe('retry budgets (review on #76)', () => {
+    /** A query timeout that took `delayMs` to come back. */
+    const slowTimeout = (delayMs: number): AccelerateReply => ({
+      status: 504,
+      body: { code: 'P6004', message: 'Query timed out' },
+      delayMs,
+    });
+
+    it('does not start a retry that would run past the request budget', async () => {
+      const { queries } = stub(slowTimeout(1500), slowTimeout(1500));
+      const prisma = new PrismaService();
+      const startedAt = Date.now();
+
+      await expect(prisma.user.findMany()).rejects.toMatchObject({
+        code: 'P6004',
+      });
+
+      // One 1.5s attempt leaves no room in the 2s budget for another one.
+      expect(queries).toHaveLength(1);
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+    });
+
+    it('shares a retry allowance across parallel reads during an outage', async () => {
+      const { queries } = stub(...Array.from({ length: 60 }, () => outage1102));
+      const prisma = new PrismaService();
+
+      // findMany is not batched, so each call is its own request.
+      const reads = Array.from({ length: 10 }, () =>
+        prisma.user.findMany().catch((e: unknown) => e),
+      );
+      const results = await Promise.all(reads);
+
+      expect(results.every((r) => r instanceof Error)).toBe(true);
+      // 10 first attempts plus at most the 10 retries the allowance holds,
+      // instead of 3 retries each (40 requests).
+      expect(queries.length).toBeLessThanOrEqual(20);
+      const retries = warn.mock.calls.filter(([m]) =>
+        String(m).includes('; retry '),
+      );
+      expect(retries.length).toBeLessThanOrEqual(10);
+    });
+  });
+
   describe('PrismaService', () => {
     it('keeps its own lifecycle methods on the extended client', async () => {
       stub();
