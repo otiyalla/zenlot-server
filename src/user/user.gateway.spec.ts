@@ -1,5 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, TokenExpiredError } from '@nestjs/jwt';
 import { Namespace, Socket } from 'socket.io';
 import { UserGateway } from './user.gateway';
 import { PrismaService } from '../prisma/prisma.service';
@@ -9,7 +10,7 @@ describe('UserGateway', () => {
   let gateway: UserGateway;
   let jwtService: { verifyAsync: jest.Mock };
   let prisma: { user: { findUnique: jest.Mock } };
-  let socketSessions: { register: jest.Mock };
+  let socketSessions: { register: jest.Mock; release: jest.Mock };
   let middleware: (socket: Socket, next: (error?: Error) => void) => void;
 
   const registerMiddleware = () => {
@@ -28,6 +29,7 @@ describe('UserGateway', () => {
       auth?: Record<string, unknown>;
       headers?: Record<string, unknown>;
     } = {},
+    overrides: { join?: jest.Mock } = {},
   ) => {
     const socket = {
       data: {},
@@ -35,8 +37,14 @@ describe('UserGateway', () => {
         auth: handshake.auth ?? {},
         headers: handshake.headers ?? {},
       },
+      id: 'socket-1',
+      // Socket.IO reports this until every namespace middleware has passed.
+      disconnected: true,
+      conn: { readyState: 'open' },
       join: jest.fn().mockResolvedValue(undefined),
+      once: jest.fn(),
       disconnect: jest.fn(),
+      ...overrides,
     };
 
     return new Promise<{ error?: Error; socket: typeof socket }>((resolve) => {
@@ -53,7 +61,10 @@ describe('UserGateway', () => {
         findUnique: jest.fn().mockResolvedValue({ authVersion: 3 }),
       },
     };
-    socketSessions = { register: jest.fn().mockReturnValue(true) };
+    socketSessions = {
+      register: jest.fn().mockReturnValue(true),
+      release: jest.fn(),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UserGateway,
@@ -78,6 +89,82 @@ describe('UserGateway', () => {
 
   it('should be defined', () => {
     expect(gateway).toBeDefined();
+  });
+
+  describe('logging', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('logs a safe rejection category but still answers the client with a bare Unauthorized', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      jwtService.verifyAsync.mockRejectedValue(
+        new TokenExpiredError('jwt expired', new Date()),
+      );
+
+      const { error } = await connect({
+        auth: { accessToken: 'secret-token' },
+      });
+
+      expect(error).toEqual(new Error('Unauthorized'));
+      expect(warn).toHaveBeenCalledWith(
+        'Socket auth rejected: socket-1 - token_expired',
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+    });
+
+    it.each(['lookup', 'room join'])(
+      'keeps sensitive details of an unexpected %s failure out of the log',
+      async (stage) => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        const failure = Object.assign(
+          new Error(
+            'query for private-user-id at postgresql://admin:hunter2@db',
+          ),
+          { code: 'P1001' },
+        );
+        jwtService.verifyAsync.mockResolvedValue({
+          sub: 'user-1',
+          authVersion: 3,
+        });
+        if (stage === 'lookup') {
+          prisma.user.findUnique.mockRejectedValue(failure);
+        }
+
+        const { error } = await connect(
+          { auth: { accessToken: 'secret-token' } },
+          stage === 'room join'
+            ? { join: jest.fn().mockRejectedValue(failure) }
+            : {},
+        );
+
+        expect(error).toEqual(new Error('Unauthorized'));
+        expect(warn.mock.calls).toEqual([
+          ['Socket auth rejected: socket-1 - unexpected_error (P1001)'],
+        ]);
+      },
+    );
+
+    it('logs the disconnect reason of an accepted socket', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: 'user-1',
+        authVersion: 3,
+      });
+
+      const { error, socket } = await connect({
+        auth: { accessToken: 'good-token' },
+      });
+      expect(error).toBeUndefined();
+
+      const [event, onDisconnect] = socket.once.mock.calls[0] as [
+        string,
+        (reason: string) => void,
+      ];
+      expect(event).toBe('disconnect');
+      onDisconnect('ping timeout');
+      expect(log).toHaveBeenCalledWith(
+        'Client disconnected: socket-1 - reason: ping timeout',
+      );
+    });
   });
 
   it('rejects a connection with no access token', async () => {
@@ -214,6 +301,11 @@ describe('UserGateway', () => {
       3,
       '/user',
     );
+    expect(socketSessions.release).toHaveBeenCalledWith(
+      socket,
+      'verified-user',
+      '/user',
+    );
     expect(socket.disconnect).toHaveBeenCalledWith(true);
   });
 
@@ -229,7 +321,8 @@ describe('UserGateway', () => {
     });
     const socket = {
       data: {} as Record<string, unknown>,
-      disconnected: false,
+      disconnected: true,
+      conn: { readyState: 'open' },
       handshake: {
         auth: { accessToken: 'valid-token' },
         headers: {},
