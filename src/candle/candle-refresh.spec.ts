@@ -198,6 +198,15 @@ describe('candle refresh', () => {
       ).resolves.toMatchObject({ bar: { time: now / 1000 }, stale: false });
     });
 
+    it('keeps a short chart request to its window', async () => {
+      const { service, fetchCandles } = fixture([row(old)]);
+      fetchCandles.mockResolvedValue([]);
+
+      await expect(
+        service.getCandles({ ...query, from: now - 3 * H4, to: now }),
+      ).resolves.toMatchObject({ candles: [], stale: true });
+    });
+
     it.each([
       ["Friday's last bar", Date.UTC(2026, 11, 11, 20), false],
       ['a bar from before the close', Date.UTC(2026, 11, 11, 8), true],

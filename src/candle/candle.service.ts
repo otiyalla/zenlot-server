@@ -581,11 +581,7 @@ export class CandleService {
       const last =
         existing.at(-1) ??
         (source && (await this.lastStoredBar(pair, timeframe, source, to)));
-      if (last && this.isOutdated(pair, timeframe, last, now)) {
-        stale = true;
-        // Subscribers still need a bar to be told it is delayed.
-        if (!existing.length && to - from <= 3 * barMs) existing = [last];
-      }
+      if (last && this.isOutdated(pair, timeframe, last, now)) stale = true;
     }
     return this.toSeries(pair, timeframe, existing, source, stale);
   }
@@ -932,7 +928,13 @@ export class CandleService {
           to: now,
         });
     const request = snapshot
-      .then(({ candles: bars, source, stale }) => {
+      .then(async ({ candles, source, stale }) => {
+        let bars = candles;
+        if (!bars.length && stale && source) {
+          // Subscribers still need a bar to be told it is delayed.
+          const last = await this.lastStoredBar(pair, timeframe, source, now);
+          if (last) bars = this.toSeries(pair, timeframe, [last]).candles;
+        }
         const bar = bars[bars.length - 1];
         return bar
           ? { bar, bars, source, ...(stale !== undefined ? { stale } : {}) }
