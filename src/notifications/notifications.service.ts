@@ -1,7 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { ExpoPushMessage } from 'expo-server-sdk';
+import {
+  notificationPreference,
+  PrismaClient,
+} from '../../prisma/generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { withTransientRetry } from '../prisma/retry-transient';
 import { ExpoPushService } from './expo-push.service';
 import { PushTokenService } from './push-token.service';
 import { NotificationPreferenceService } from './notification-preference.service';
@@ -23,6 +28,15 @@ import {
 
 /** Channel id the client registers on Android; mirrored here for parity. */
 const ANDROID_CHANNEL_ID = 'default';
+
+/** Recipient data a batch caller has already loaded, so dispatch skips it. */
+export interface PreloadedRecipient {
+  /** Client for the queries dispatch still makes, so a job stays on its own. */
+  db: PrismaClient;
+  preference: notificationPreference;
+  language: string | null | undefined;
+  timezone: string | null | undefined;
+}
 
 @Injectable()
 export class NotificationsService {
@@ -98,12 +112,18 @@ export class NotificationsService {
     );
   }
 
-  async notifyJournalReminder(userId: string): Promise<boolean> {
-    return this.dispatch(userId, (locale) =>
-      buildJournalReminderContent(locale, {
-        category: NotificationCategory.JournalReminder,
-        route: '/(protected)/(tabs)/journal',
-      }),
+  async notifyJournalReminder(
+    userId: string,
+    recipient?: PreloadedRecipient,
+  ): Promise<boolean> {
+    return this.dispatch(
+      userId,
+      (locale) =>
+        buildJournalReminderContent(locale, {
+          category: NotificationCategory.JournalReminder,
+          route: '/(protected)/(tabs)/journal',
+        }),
+      recipient,
     );
   }
 
@@ -135,15 +155,19 @@ export class NotificationsService {
   private async dispatch(
     userId: string,
     build: (locale: string) => NotificationContent,
+    preloaded?: PreloadedRecipient,
   ): Promise<boolean> {
     try {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { language: true, timezone: true },
-      });
+      const user =
+        preloaded ??
+        (await this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { language: true, timezone: true },
+        }));
       if (!user) return false;
 
-      const pref = await this.preferences.getOrCreate(userId);
+      const pref =
+        preloaded?.preference ?? (await this.preferences.getOrCreate(userId));
       const content = build(user.language ?? 'en');
 
       if (
@@ -157,7 +181,10 @@ export class NotificationsService {
         return false;
       }
 
-      const tokens = await this.pushTokens.getEnabledTokens(userId);
+      const db = preloaded?.db ?? this.prisma;
+      const tokens = await withTransientRetry(() =>
+        this.pushTokens.getEnabledTokens(userId, db),
+      );
       if (tokens.length === 0) return false;
 
       const message: Omit<ExpoPushMessage, 'to'> = {
@@ -176,10 +203,11 @@ export class NotificationsService {
 
       const deliveryAccepted = result.sentTokens.length > 0;
       const bookkeepingResults = await Promise.allSettled([
-        this.pushTokens.markUsed(result.sentTokens),
+        this.pushTokens.markUsed(result.sentTokens, db),
         this.pushTokens.disableTokens(
           result.invalidTokens,
           'DeviceNotRegistered',
+          db,
         ),
       ]);
 
@@ -196,7 +224,9 @@ export class NotificationsService {
 
       return deliveryAccepted;
     } catch (error) {
-      this.logger.error(`Failed to dispatch notification to user ${userId}`);
+      this.logger.error(
+        `Failed to dispatch notification to user ${userId}: ${String(error)}`,
+      );
       Sentry.captureException(error, {
         extra: { userId, context: 'NotificationsService.dispatch' },
       });

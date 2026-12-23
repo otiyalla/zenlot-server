@@ -7,11 +7,11 @@ import { CandleService } from './candle.service';
 
 describe('CandleLiveService', () => {
   let service: CandleLiveService;
-  let candleService: { getLiveBar: jest.Mock };
+  let candleService: { getLiveUpdate: jest.Mock };
 
   beforeEach(() => {
     jest.useFakeTimers();
-    candleService = { getLiveBar: jest.fn().mockResolvedValue(null) };
+    candleService = { getLiveUpdate: jest.fn().mockResolvedValue(null) };
     service = new CandleLiveService(candleService as unknown as CandleService);
   });
 

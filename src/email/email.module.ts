@@ -60,10 +60,9 @@ import { SendGridEmailTransport } from './providers/sendgrid-email.transport';
           async send(message: EmailMessage): Promise<void> {
             try {
               await primaryTransport.send(message);
-            } catch (primaryError) {
+            } catch {
               logger.error(
                 `Primary email provider "${provider}" failed, trying fallback transport`,
-                primaryError as Error,
               );
               await fallbackTransport.send(message);
             }

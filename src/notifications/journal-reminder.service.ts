@@ -1,11 +1,26 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
-import { PrismaService } from '../prisma/prisma.service';
+import {
+  notificationPreference,
+  PrismaClient,
+} from '../../prisma/generated/prisma/client';
+import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
+import { withTransientRetry } from '../prisma/retry-transient';
 import { NotificationsService } from './notifications.service';
 import {
   isJournalReminderClaimActive,
   journalReminderClaimLeaseCutoff,
 } from './journal-reminder-lease';
+
+/**
+ * Users processed at once; each chunk finishes before the next one starts. Kept
+ * at 1 to limit load on Accelerate; raise it only if the sweep gets too slow.
+ */
+export const JOURNAL_REMINDER_CONCURRENCY = 1;
+
+type ReminderCandidate = notificationPreference & {
+  user: { timezone: string | null; language: string | null } | null;
+};
 
 /**
  * Sends the daily journaling / discipline nudge. Intended to run hourly; for
@@ -19,60 +34,76 @@ export class JournalReminderService {
   private readonly logger = new Logger(JournalReminderService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
+    @Inject(BACKGROUND_PRISMA) private readonly prisma: PrismaClient,
     private readonly notifications: NotificationsService,
   ) {}
 
   async sendDueReminders(now: Date = new Date()): Promise<void> {
-    const prefs = await this.prisma.notificationPreference.findMany({
-      where: { pushEnabled: true, journalReminders: true },
-      include: { user: { select: { timezone: true } } },
-    });
+    const prefs = await withTransientRetry(() =>
+      this.prisma.notificationPreference.findMany({
+        where: { pushEnabled: true, journalReminders: true },
+        include: { user: { select: { timezone: true, language: true } } },
+      }),
+    );
 
-    for (const pref of prefs) {
-      try {
-        const timezone = pref.user?.timezone ?? 'UTC';
-        const { date, hour } = localDateHour(now, timezone);
-        const scheduledDueDate = latestReminderDueDate(
-          date,
-          hour,
-          pref.reminderHour,
-        );
-        const persistedDueDate =
-          pref.reminderClaimLocalDate &&
-          (pref.reminderClaimedAt !== null ||
-            pref.reminderClaimLocalDate !== pref.lastReminderLocalDate)
-            ? pref.reminderClaimLocalDate
-            : null;
-        let dueDate = persistedDueDate ?? scheduledDueDate;
+    for (let i = 0; i < prefs.length; i += JOURNAL_REMINDER_CONCURRENCY) {
+      await Promise.all(
+        prefs
+          .slice(i, i + JOURNAL_REMINDER_CONCURRENCY)
+          .map((pref) => this.sendDueReminder(pref, now)),
+      );
+    }
+  }
 
-        const persistedClaimInvalidForCurrentBasis =
-          persistedDueDate !== null &&
-          (persistedDueDate !== scheduledDueDate ||
-            preferenceWasEnabledAfterDueDate(
-              pref.journalRemindersEnabledAt,
-              pref.user?.timezone,
-              persistedDueDate,
-              pref.reminderHour,
-            ));
+  /** Never rejects, so one user's failure cannot abort the sweep. */
+  private async sendDueReminder(
+    pref: ReminderCandidate,
+    now: Date,
+  ): Promise<void> {
+    try {
+      const timezone = pref.user?.timezone ?? 'UTC';
+      const { date, hour } = localDateHour(now, timezone);
+      const scheduledDueDate = latestReminderDueDate(
+        date,
+        hour,
+        pref.reminderHour,
+      );
+      const persistedDueDate =
+        pref.reminderClaimLocalDate &&
+        (pref.reminderClaimedAt !== null ||
+          pref.reminderClaimLocalDate !== pref.lastReminderLocalDate)
+          ? pref.reminderClaimLocalDate
+          : null;
+      let dueDate = persistedDueDate ?? scheduledDueDate;
 
-        // A claim from a previous hour/timezone basis remains valid while its
-        // worker owns the lease. Once released or expired, remove it instead of
-        // letting the old local date (including a same-date, different-hour
-        // claim) pin every future schedule.
-        if (persistedDueDate && persistedClaimInvalidForCurrentBasis) {
-          const cleanupAt = new Date();
-          if (
-            isJournalReminderClaimActive(
-              persistedDueDate,
-              pref.reminderClaimedAt,
-              cleanupAt,
-            )
-          ) {
-            continue;
-          }
+      const persistedClaimInvalidForCurrentBasis =
+        persistedDueDate !== null &&
+        (persistedDueDate !== scheduledDueDate ||
+          preferenceWasEnabledAfterDueDate(
+            pref.journalRemindersEnabledAt,
+            pref.user?.timezone,
+            persistedDueDate,
+            pref.reminderHour,
+          ));
 
-          const cleanup = await this.prisma.notificationPreference.updateMany({
+      // A claim from a previous hour/timezone basis remains valid while its
+      // worker owns the lease. Once released or expired, remove it instead of
+      // letting the old local date (including a same-date, different-hour
+      // claim) pin every future schedule.
+      if (persistedDueDate && persistedClaimInvalidForCurrentBasis) {
+        const cleanupAt = new Date();
+        if (
+          isJournalReminderClaimActive(
+            persistedDueDate,
+            pref.reminderClaimedAt,
+            cleanupAt,
+          )
+        ) {
+          return;
+        }
+
+        const cleanup = await withTransientRetry(() =>
+          this.prisma.notificationPreference.updateMany({
             where: {
               userId: pref.userId,
               reminderClaimLocalDate: persistedDueDate,
@@ -90,45 +121,46 @@ export class JournalReminderService {
               reminderClaimLocalDate: null,
               reminderClaimedAt: null,
             },
-          });
-          if (cleanup.count === 0) continue;
-          dueDate = scheduledDueDate;
-        }
+          }),
+        );
+        if (cleanup.count === 0) return;
+        dueDate = scheduledDueDate;
+      }
 
-        // Do not backfill a reminder from before the latest opt-in. Existing
-        // rows are migrated with createdAt as this boundary, preserving the
-        // historical behavior until the category is explicitly re-enabled.
-        if (
-          preferenceWasEnabledAfterDueDate(
-            pref.journalRemindersEnabledAt,
-            pref.user?.timezone,
-            dueDate,
-            pref.reminderHour,
-          )
-        ) {
-          continue;
-        }
-        // ISO local dates sort chronologically. A later delivery also satisfies
-        // an older due date that can appear after reminderHour is moved later.
-        if (
-          pref.lastReminderLocalDate &&
-          pref.lastReminderLocalDate >= dueDate
-        ) {
-          continue;
-        }
+      // Do not backfill a reminder from before the latest opt-in. Existing
+      // rows are migrated with createdAt as this boundary, preserving the
+      // historical behavior until the category is explicitly re-enabled.
+      if (
+        preferenceWasEnabledAfterDueDate(
+          pref.journalRemindersEnabledAt,
+          pref.user?.timezone,
+          dueDate,
+          pref.reminderHour,
+        )
+      ) {
+        return;
+      }
+      // ISO local dates sort chronologically. A later delivery also satisfies
+      // an older due date that can appear after reminderHour is moved later.
+      if (pref.lastReminderLocalDate && pref.lastReminderLocalDate >= dueDate) {
+        return;
+      }
 
-        // Lease the due date before crossing the push-transport boundary. The
-        // date remains persisted after retryable failures, so a local-midnight
-        // rollover cannot turn an outstanding reminder into today's schedule.
-        const claimedAt = new Date();
-        const leaseExpiresBefore = journalReminderClaimLeaseCutoff(claimedAt);
-        const claim = await this.prisma.notificationPreference.updateMany({
+      // Lease the due date before crossing the push-transport boundary. The
+      // date remains persisted after retryable failures, so a local-midnight
+      // rollover cannot turn an outstanding reminder into today's schedule.
+      const claimedAt = new Date();
+      const leaseExpiresBefore = journalReminderClaimLeaseCutoff(claimedAt);
+      const claim = await withTransientRetry(() =>
+        this.prisma.notificationPreference.updateMany({
           where: {
             userId: pref.userId,
             pushEnabled: true,
             journalReminders: true,
             journalRemindersEnabledAt: pref.journalRemindersEnabledAt,
             reminderHour: pref.reminderHour,
+            quietHoursStart: pref.quietHoursStart,
+            quietHoursEnd: pref.quietHoursEnd,
             user: { timezone },
             AND: [
               {
@@ -155,35 +187,43 @@ export class JournalReminderService {
             reminderClaimLocalDate: dueDate,
             reminderClaimedAt: claimedAt,
           },
-        });
-        if (claim.count === 0) continue;
+        }),
+      );
+      if (claim.count === 0) return;
 
-        let delivered: boolean;
-        try {
-          delivered = await this.notifications.notifyJournalReminder(
-            pref.userId,
-          );
-        } catch (error) {
-          await this.clearOwnedClaimAfterBasisChange(
-            pref.userId,
-            claimedAt,
-            pref.reminderHour,
-            timezone,
-          );
-          throw error;
-        }
-        // Complete or release only the lease owned by this attempt, so a slow
-        // worker cannot overwrite a replacement lease after its own expires.
-        if (delivered) {
-          await this.completeOwnedClaim(
-            pref.userId,
-            dueDate,
-            claimedAt,
-            timezone,
-            new Date(),
-          );
-        } else {
-          const release = await this.prisma.notificationPreference.updateMany({
+      let delivered: boolean;
+      try {
+        delivered = await this.notifications.notifyJournalReminder(
+          pref.userId,
+          {
+            db: this.prisma,
+            preference: pref,
+            language: pref.user?.language,
+            timezone: pref.user?.timezone,
+          },
+        );
+      } catch (error) {
+        await this.clearOwnedClaimAfterBasisChange(
+          pref.userId,
+          claimedAt,
+          pref.reminderHour,
+          timezone,
+        );
+        throw error;
+      }
+      // Complete or release only the lease owned by this attempt, so a slow
+      // worker cannot overwrite a replacement lease after its own expires.
+      if (delivered) {
+        await this.completeOwnedClaim(
+          pref.userId,
+          dueDate,
+          claimedAt,
+          timezone,
+          new Date(),
+        );
+      } else {
+        const release = await withTransientRetry(() =>
+          this.prisma.notificationPreference.updateMany({
             where: {
               userId: pref.userId,
               reminderClaimLocalDate: dueDate,
@@ -195,10 +235,12 @@ export class JournalReminderService {
               reminderClaimLocalDate: dueDate,
               reminderClaimedAt: null,
             },
-          });
+          }),
+        );
 
-          if (release.count === 0) {
-            await this.prisma.notificationPreference.updateMany({
+        if (release.count === 0) {
+          await withTransientRetry(() =>
+            this.prisma.notificationPreference.updateMany({
               where: {
                 userId: pref.userId,
                 reminderClaimedAt: claimedAt,
@@ -207,20 +249,20 @@ export class JournalReminderService {
                 reminderClaimLocalDate: null,
                 reminderClaimedAt: null,
               },
-            });
-          }
+            }),
+          );
         }
-      } catch (error) {
-        this.logger.warn(
-          `Failed to send journal reminder for user ${pref.userId}`,
-        );
-        Sentry.captureException(error, {
-          extra: {
-            userId: pref.userId,
-            context: 'JournalReminderService.sendDueReminders',
-          },
-        });
       }
+    } catch (error) {
+      this.logger.warn(
+        `Failed to send journal reminder for user ${pref.userId}: ${String(error)}`,
+      );
+      Sentry.captureException(error, {
+        extra: {
+          userId: pref.userId,
+          context: 'JournalReminderService.sendDueReminders',
+        },
+      });
     }
   }
 
@@ -230,20 +272,22 @@ export class JournalReminderService {
     reminderHour: number,
     timezone: string,
   ): Promise<void> {
-    await this.prisma.notificationPreference.updateMany({
-      where: {
-        userId,
-        reminderClaimedAt: claimedAt,
-        OR: [
-          { reminderHour: { not: reminderHour } },
-          { user: { timezone: { not: timezone } } },
-        ],
-      },
-      data: {
-        reminderClaimLocalDate: null,
-        reminderClaimedAt: null,
-      },
-    });
+    await withTransientRetry(() =>
+      this.prisma.notificationPreference.updateMany({
+        where: {
+          userId,
+          reminderClaimedAt: claimedAt,
+          OR: [
+            { reminderHour: { not: reminderHour } },
+            { user: { timezone: { not: timezone } } },
+          ],
+        },
+        data: {
+          reminderClaimLocalDate: null,
+          reminderClaimedAt: null,
+        },
+      }),
+    );
   }
 
   private async completeOwnedClaim(
@@ -253,23 +297,25 @@ export class JournalReminderService {
     claimedTimezone: string,
     completedAt: Date,
   ): Promise<void> {
-    const completion = await this.prisma.notificationPreference.updateMany({
-      where: {
-        userId,
-        reminderClaimLocalDate: claimedDueDate,
-        reminderClaimedAt: claimedAt,
-        user: { timezone: claimedTimezone },
-        OR: [
-          { lastReminderLocalDate: null },
-          { lastReminderLocalDate: { lt: claimedDueDate } },
-        ],
-      },
-      data: {
-        lastReminderLocalDate: claimedDueDate,
-        reminderClaimLocalDate: null,
-        reminderClaimedAt: null,
-      },
-    });
+    const completion = await withTransientRetry(() =>
+      this.prisma.notificationPreference.updateMany({
+        where: {
+          userId,
+          reminderClaimLocalDate: claimedDueDate,
+          reminderClaimedAt: claimedAt,
+          user: { timezone: claimedTimezone },
+          OR: [
+            { lastReminderLocalDate: null },
+            { lastReminderLocalDate: { lt: claimedDueDate } },
+          ],
+        },
+        data: {
+          lastReminderLocalDate: claimedDueDate,
+          reminderClaimLocalDate: null,
+          reminderClaimedAt: null,
+        },
+      }),
+    );
     if (completion.count === 1) return;
 
     // The user's timezone can change while the push transport is in flight.
@@ -277,15 +323,17 @@ export class JournalReminderService {
     // against the local date at completion. The timezone predicate is a CAS:
     // if it changes again before the write, retry with the latest basis.
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const state = await this.prisma.notificationPreference.findUnique({
-        where: { userId },
-        select: {
-          reminderClaimLocalDate: true,
-          reminderClaimedAt: true,
-          lastReminderLocalDate: true,
-          user: { select: { timezone: true } },
-        },
-      });
+      const state = await withTransientRetry(() =>
+        this.prisma.notificationPreference.findUnique({
+          where: { userId },
+          select: {
+            reminderClaimLocalDate: true,
+            reminderClaimedAt: true,
+            lastReminderLocalDate: true,
+            user: { select: { timezone: true } },
+          },
+        }),
+      );
       if (
         !state ||
         !state.reminderClaimLocalDate ||
@@ -305,25 +353,27 @@ export class JournalReminderService {
         state.lastReminderLocalDate &&
         state.lastReminderLocalDate >= completionDueDate
       ) {
-        const release = await this.prisma.notificationPreference.updateMany({
-          where: {
-            userId,
-            reminderClaimLocalDate: ownedClaimDate,
-            reminderClaimedAt: claimedAt,
-            lastReminderLocalDate: state.lastReminderLocalDate,
-            user: { timezone: currentTimezone },
-          },
-          data: {
-            reminderClaimLocalDate: null,
-            reminderClaimedAt: null,
-          },
-        });
+        const release = await withTransientRetry(() =>
+          this.prisma.notificationPreference.updateMany({
+            where: {
+              userId,
+              reminderClaimLocalDate: ownedClaimDate,
+              reminderClaimedAt: claimedAt,
+              lastReminderLocalDate: state.lastReminderLocalDate,
+              user: { timezone: currentTimezone },
+            },
+            data: {
+              reminderClaimLocalDate: null,
+              reminderClaimedAt: null,
+            },
+          }),
+        );
         if (release.count === 1) return;
         continue;
       }
 
-      const rebasedCompletion =
-        await this.prisma.notificationPreference.updateMany({
+      const rebasedCompletion = await withTransientRetry(() =>
+        this.prisma.notificationPreference.updateMany({
           where: {
             userId,
             reminderClaimLocalDate: ownedClaimDate,
@@ -336,7 +386,8 @@ export class JournalReminderService {
             reminderClaimLocalDate: null,
             reminderClaimedAt: null,
           },
-        });
+        }),
+      );
       if (rebasedCompletion.count === 1) return;
     }
   }

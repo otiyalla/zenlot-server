@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JournalController } from './journal.controller';
 import { JournalService } from './journal.service';
@@ -9,6 +10,7 @@ describe('JournalController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [JournalController],
       providers: [
+        { provide: ConfigService, useValue: {} },
         {
           provide: JournalService,
           useValue: {},

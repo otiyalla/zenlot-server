@@ -1,6 +1,6 @@
 import { Candle } from '../interface/candle.interface';
 
-export type GapReason = 'cold' | 'head' | 'tail' | 'stale';
+export type GapReason = 'cold' | 'head' | 'tail' | 'stale' | 'interior';
 
 export interface CandleGap {
   /** Inclusive start (epoch ms). */
@@ -17,7 +17,7 @@ const NEW_YORK_TIME = new Intl.DateTimeFormat('en-US', {
   hourCycle: 'h23',
 });
 
-function isForexWeekend(timestamp: number): boolean {
+export function isForexWeekend(timestamp: number): boolean {
   const parts = NEW_YORK_TIME.formatToParts(timestamp);
   const day = parts.find((part) => part.type === 'weekday')?.value;
   const hour = Number(parts.find((part) => part.type === 'hour')?.value);
@@ -64,9 +64,9 @@ function isClosedMarketTail(dbMax: number, to: number, barMs: number): boolean {
  *  - stale: the newest cached bar is recent enough to still be forming, so it
  *           must be re-fetched even when the window is otherwise covered.
  *
- * Internal holes are intentionally NOT treated as gaps: forex has weekend/
- * holiday closures, so a missing bar mid-window is usually a real market gap,
- * not a cache miss. Re-fetching those every request would waste the API budget.
+ * Recover missing bars only between timestamps aligned to the
+ * same grid. Skip regular weekend closures. Callers bound retries for
+ * holidays, quiet periods and instrument-specific sessions.
  *
  * `existing` must be ascending by `ts`.
  */
@@ -95,9 +95,31 @@ export function detectGaps(
       gaps.push({ from: dbMax, to, reason: 'tail' });
     }
   } else if (dbMax >= now - 2 * barMs) {
-    // Window is covered, but the latest bar is fresh enough that it may still
-    // be forming — refresh it (and anything up to now) so the open bar updates.
-    gaps.push({ from: dbMax, to: now, reason: 'stale' });
+    // The current bar can arrive before the provider settles the last close.
+    // Re-read its contiguous predecessor so a late correction reaches clients.
+    const preceding = existing[existing.length - 2]?.ts;
+    const from = preceding === dbMax - barMs ? preceding : dbMax;
+    gaps.push({ from, to: now, reason: 'stale' });
+  }
+
+  for (let i = 1; i < existing.length; i++) {
+    const left = existing[i - 1].ts;
+    const right = existing[i].ts;
+    if ((right - left) % barMs !== 0) continue;
+    let start: number | undefined;
+    for (let ts = left + barMs; ts < right; ts += barMs) {
+      // A daily or multi-hour bar can straddle the reopen. Only skip it
+      // when the entire slot is inside the regular weekend closure.
+      if (!isClosedMarketWindow(ts, ts + barMs - 1, barMs)) {
+        start ??= ts;
+      } else if (start !== undefined) {
+        gaps.push({ from: start, to: ts - barMs, reason: 'interior' });
+        start = undefined;
+      }
+    }
+    if (start !== undefined) {
+      gaps.push({ from: start, to: right - barMs, reason: 'interior' });
+    }
   }
 
   return gaps;

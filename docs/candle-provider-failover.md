@@ -1,0 +1,10 @@
+# Candle provider failover (opt-in)
+
+With `CANDLE_FAILOVER_ENABLED=true`, active charts can move to a fresh backup after a rate limit, entitlement failure, network failure, or stale response. The default flag value is off, and the original candle table remains backward-compatible. The provider-specific candle cache and active pointer are additive and do not rewrite existing rows. This setting affects candle charts, not trade-entry or exchange-rate quote pricing.
+
+- Deploy the mobile chart support before enabling this on any shared backend. Older apps discard live data from a different feed to avoid mixing prices.
+- Automatic selection runs only for near-live requests and skips regular FX weekend and metals maintenance closures. The backup must return recent candles and adequate history before activation. The app retrieves history from that same provider and keeps the previous chart on screen while it does so.
+- The backup remains active across service restarts. The current backend probes the primary no more than every 15 minutes per series and requires two successful probes before switching back. The probe counters, request budgets, and request coalescing are per backend process; verify coordination before using multiple writers.
+- Before testing in a shared environment, validate in a disposable DB: first a warm Massive series, then scripted 403/429/timeout/out-of-date candles, both feeds unavailable, and recovery. Check OHLC, UTC windows, live freshness, real symbol entitlements, zoom, and back-scroll on both line and candle charts.
+- OANDA defaults to midpoint. `OANDA_CANDLE_PRICE=B` uses its bid data with a separate cache identity and, if failover is enabled, prioritizes it as the backup ahead of Twelve Data. Use a rotated test credential; confirm authorization for live access, history retention and app-user display before use. Bid prices from different providers can still differ.
+- Disable `CANDLE_FAILOVER_ENABLED` to restore the old selection and candle table; keep the new tables intact. No credential or setting in shared staging or production is updated by this change.

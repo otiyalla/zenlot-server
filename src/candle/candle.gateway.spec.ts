@@ -7,7 +7,7 @@ describe('CandleGateway', () => {
   const liveService = {
     subscribe: jest.fn(),
     unsubscribe: jest.fn(),
-    getLiveBar: jest.fn(),
+    getLiveUpdate: jest.fn(),
   };
   const gateway = new CandleGateway(
     liveService as unknown as CandleLiveService,
@@ -91,7 +91,7 @@ describe('CandleGateway', () => {
           }),
       ),
     };
-    liveService.getLiveBar.mockResolvedValue(null);
+    liveService.getLiveUpdate.mockResolvedValue(null);
 
     const first = gateway.handleSubscribe(
       { symbol: 'EURUSD', timeframe: 'M15' },
@@ -135,7 +135,7 @@ describe('CandleGateway', () => {
       join: jest.fn().mockResolvedValue(undefined),
       leave: jest.fn(),
     };
-    liveService.getLiveBar.mockReturnValue(pendingBar);
+    liveService.getLiveUpdate.mockReturnValue(pendingBar);
 
     const subscription = gateway.handleSubscribe(
       { symbol: 'EURUSD', timeframe: 'M15' },
@@ -190,7 +190,7 @@ describe('CandleGateway', () => {
 
     expect(client.leave).toHaveBeenCalledWith('EURUSD:M15');
     expect(liveService.unsubscribe).toHaveBeenCalledWith('EURUSD', 'M15');
-    expect(liveService.getLiveBar).not.toHaveBeenCalled();
+    expect(liveService.getLiveUpdate).not.toHaveBeenCalled();
     expect(client.emit).not.toHaveBeenCalled();
   });
 
@@ -212,7 +212,7 @@ describe('CandleGateway', () => {
       join: jest.fn().mockResolvedValue(undefined),
       leave: jest.fn(),
     };
-    liveService.getLiveBar.mockReturnValue(
+    liveService.getLiveUpdate.mockReturnValue(
       new Promise((resolve) => {
         resolveBar = resolve;
       }),
@@ -247,5 +247,36 @@ describe('CandleGateway', () => {
     expect(client.disconnect).toHaveBeenCalledWith(true);
     expect(client.leave).not.toHaveBeenCalled();
     expect(liveService.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it('sends corrected and current bars together while retaining the legacy bar field', async () => {
+    const client = {
+      user: { id: 'user-1' },
+      candleRooms: new Map(),
+      disconnect: jest.fn(),
+      emit: jest.fn(),
+      join: jest.fn().mockResolvedValue(undefined),
+      leave: jest.fn(),
+    };
+    const corrected = { time: 3600, open: 1, high: 1.1, low: 1, close: 1.1 };
+    const current = { time: 7200, open: 1.1, high: 1.2, low: 1.1, close: 1.2 };
+    liveService.getLiveUpdate.mockResolvedValue({
+      bar: current,
+      bars: [corrected, current],
+      source: 'massive',
+    });
+
+    await gateway.handleSubscribe(
+      { symbol: 'EURUSD', timeframe: 'H1' },
+      client as never,
+    );
+
+    expect(client.emit).toHaveBeenCalledWith('candle:update', {
+      symbol: 'EURUSD',
+      timeframe: 'H1',
+      bar: current,
+      bars: [corrected, current],
+      source: 'massive',
+    });
   });
 });
