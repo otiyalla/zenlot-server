@@ -2,7 +2,11 @@ import { IngestionBudget } from './ingestion/ingestion-budget';
 import { CandleLiveService, CANDLE_REFRESH_MS } from './candle-live.service';
 import { CandleService } from './candle.service';
 import { ActiveSeries, RefreshState } from './ingestion/active-series';
-import { Candle, CandleProvider } from './interface/candle.interface';
+import {
+  Candle,
+  CandleProvider,
+  CandleSource,
+} from './interface/candle.interface';
 
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
@@ -298,6 +302,92 @@ describe('reads with background ingestion', () => {
     ).rejects.toThrow('database down');
     await expect(service.getCandles(query)).resolves.toMatchObject({
       stale: false,
+    });
+  });
+
+  describe('when the provider switches during a read', () => {
+    beforeEach(() => {
+      process.env.CANDLE_FAILOVER_ENABLED = 'true';
+    });
+    afterEach(() => {
+      delete process.env.CANDLE_FAILOVER_ENABLED;
+    });
+
+    /** Two providers, told apart by close price, with massive's work held. */
+    function switching(stored: ReturnType<typeof bars>) {
+      const closes = { massive: 1.1, twelvedata: 1.5 };
+      const { series, db } = fixture([], fresh);
+      const feed = { source: 'massive' };
+      const rows = (['massive', 'twelvedata'] as const).flatMap((source) =>
+        stored.map((bar) => ({ ...bar, source, close: closes[source] })),
+      );
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const provider = (source: 'massive' | 'twelvedata'): CandleProvider => ({
+        source,
+        isConfigured: () => true,
+        fetchCandles: async (_pair, _tf, from, to) => {
+          if (source === 'massive') await held;
+          return bars(thisBar, 400)
+            .filter((bar) => +bar.ts >= from && +bar.ts <= to)
+            .map((bar) => ({
+              ts: +bar.ts,
+              open: 1,
+              high: 2,
+              low: 0.5,
+              close: closes[source],
+            }));
+        },
+      });
+      Object.assign(db, {
+        candleFeed: { findUnique: jest.fn(() => Promise.resolve(feed)) },
+        candleProviderBar: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn(
+            async (args: FindMany & { where: { source: CandleSource } }) => {
+              const { source } = args.where;
+              if (source === 'massive' && stored.length) await held;
+              return select(
+                rows.filter((row) => row.source === source),
+                args,
+              );
+            },
+          ),
+          createMany: jest.fn(({ data }: { data: typeof rows }) => {
+            rows.push(...data);
+            return Promise.resolve();
+          }),
+        },
+      });
+      const service = new CandleService(
+        db as never,
+        [provider('massive'), provider('twelvedata')],
+        undefined,
+        series as unknown as ActiveSeries,
+      );
+      return { service, feed, release };
+    }
+
+    it.each([
+      ['stored bars', bars(thisBar)],
+      ['a history fetch', []],
+    ])('does not share %s with a later request', async (_name, stored) => {
+      const { service, feed, release } = switching(stored);
+      const window = {
+        ...query,
+        from: thisBar - 30 * HOUR,
+        to: thisBar - 10 * HOUR,
+      };
+
+      const before = service.getCandles(window);
+      await new Promise(setImmediate);
+      feed.source = 'twelvedata';
+      const after = service.getCandles(window);
+      await new Promise(setImmediate);
+      release();
+
+      expect((await before).candles.at(-1)?.close).toBe(1.1);
+      expect((await after).candles.at(-1)?.close).toBe(1.5);
     });
   });
 

@@ -197,10 +197,14 @@ export class CandleService {
     // Key on what the caller asked for, not the resolved window: default
     // windows move every millisecond but must share one in-flight refresh.
     const rangeKey = `${pair}:${params.timeframe}:${params.from ?? 'default'}:${params.to ?? 'default'}`;
-    const load = () =>
-      this.enqueue(pair, params.timeframe, rangeKey, from, to, now);
-    if (!this.ingestionSeries()) return load();
-    const inflight = this.ingestedInflight.get(rangeKey);
+    const load = (key: string) =>
+      this.enqueue(pair, params.timeframe, key, from, to, now);
+    if (!this.ingestionSeries()) return load(rangeKey);
+    // Looked up per request, so one made after a provider switch never joins
+    // work begun for the previous provider.
+    const source = await this.selectSource(pair, params.timeframe);
+    const sourceKey = `${rangeKey}:${source ?? 'none'}`;
+    const inflight = this.ingestedInflight.get(sourceKey);
     if (inflight) return inflight;
     const request = this.readIngested(
       pair,
@@ -208,11 +212,12 @@ export class CandleService {
       from,
       to,
       now,
-      load,
+      source,
+      () => load(sourceKey),
     ).finally(() => {
-      this.ingestedInflight.delete(rangeKey);
+      this.ingestedInflight.delete(sourceKey);
     });
-    this.ingestedInflight.set(rangeKey, request);
+    this.ingestedInflight.set(sourceKey, request);
     return request;
   }
 
@@ -328,6 +333,7 @@ export class CandleService {
     from: number,
     to: number,
     now: number,
+    source: CandleSource | undefined,
     fetch: () => Promise<CandleSeries>,
   ): Promise<CandleSeries> {
     const registry = this.series as ActiveSeries;
@@ -335,7 +341,6 @@ export class CandleService {
     const barMs = timeframeSpec(timeframe).durationMs;
     const live = to >= now - barMs;
     const state = live ? await registry.state(key) : undefined;
-    const source = await this.selectSource(pair, timeframe);
     const existing = await this.readRange(pair, timeframe, from, to, source);
     const missingHistory =
       !existing.length ||
