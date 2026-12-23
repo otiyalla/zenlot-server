@@ -189,10 +189,16 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     if (!areTogether(times)) {
       throw new Error(`Prices for ${base}/${quote} are too far apart in time`);
     }
-    return {
-      price: calculated.combine(prices),
-      observedAt: Math.min(...times),
-    };
+    // The first price may have grown too old while waiting for the second.
+    const observedAt = Math.min(...times);
+    if (!isRecentPrice(observedAt)) {
+      throw new Error(`Prices for ${base}/${quote} are no longer recent`);
+    }
+    const price = calculated.combine(prices);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error(`Could not calculate a price for ${base}/${quote}`);
+    }
+    return { price, observedAt };
   }
 
   private async fetchRate(

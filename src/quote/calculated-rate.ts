@@ -6,6 +6,8 @@ interface CalculatedRate {
 
 /** Oldest price worth calculating with, or closing a trade on. */
 const MAX_PRICE_AGE_MS = 5 * 60_000;
+/** How far a provider's clock may run ahead of ours. */
+const CLOCK_TOLERANCE_MS = 5_000;
 /** Prices combined into one rate must be from about the same moment. */
 const MAX_LEG_SKEW_MS = 2 * 60_000;
 
@@ -13,9 +15,9 @@ export function isRecentPrice(
   observedAt: number | undefined,
   now: number = Date.now(),
 ): observedAt is number {
-  return (
-    observedAt !== undefined && Math.abs(now - observedAt) <= MAX_PRICE_AGE_MS
-  );
+  if (observedAt === undefined || !Number.isFinite(observedAt)) return false;
+  const age = now - observedAt;
+  return age >= -CLOCK_TOLERANCE_MS && age <= MAX_PRICE_AGE_MS;
 }
 
 export function areTogether(times: number[]): boolean {

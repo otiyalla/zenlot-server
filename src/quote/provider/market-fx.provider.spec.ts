@@ -194,6 +194,55 @@ describe('MarketFxClient', () => {
       await expect(client.fxRate(gold)).rejects.toThrow('too far apart');
     });
 
+    it.each<
+      [string, { base: string; quote: string }, Record<string, [number]>]
+    >([
+      ['too large', gold, { 'XAU/USD': [1e308], 'USD/JPY': [1e308] }],
+      ['zero', gold, { 'XAU/USD': [1e-300], 'USD/JPY': [1e-300] }],
+      [
+        'too large when inverted',
+        { base: 'CNH', quote: 'USD' },
+        { 'USD/CNH': [1e-310] },
+      ],
+    ])('rejects a calculated price that is %s', async (_name, pair, rates) => {
+      answer(rates);
+
+      await expect(client.fxRate(pair)).rejects.toThrow('Could not calculate');
+    });
+
+    it('allows a few seconds of clock difference, but no later time', async () => {
+      answer({ 'USD/CNH': [6.71225, -5] });
+      await expect(
+        client.fxRate({ base: 'CNH', quote: 'USD' }),
+      ).resolves.toBeDefined();
+
+      for (const age of [-6, -240]) {
+        answer({ 'USD/CNH': [6.71225, age] });
+        await expect(
+          client.fxRate({ base: 'CNH', quote: 'USD' }),
+        ).rejects.toThrow('No recent USD/CNH price');
+      }
+    });
+
+    it('rejects a first price that grows old while the second is fetched', async () => {
+      let clock = now;
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+      mockRequest.mockImplementation(
+        ({ params }: { params: { symbol: string } }) => {
+          const first = params.symbol === 'XAU/USD';
+          if (!first) clock += 10 * SECOND;
+          return Promise.resolve({
+            data: first
+              ? { rate: 3588.9, timestamp: now / SECOND - 295 }
+              : { rate: 161.65817, timestamp: now / SECOND - 200 },
+          });
+        },
+      );
+
+      await expect(client.fxRate(gold)).rejects.toThrow('no longer recent');
+      expect(requested()).toHaveLength(2);
+    });
+
     it('does not block the provider for answering with an old price', async () => {
       answer({ 'USD/CNH': [6.71225, 3600] });
 
