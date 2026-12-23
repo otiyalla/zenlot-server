@@ -9,6 +9,10 @@ import { Namespace, Socket } from 'socket.io';
 import { getCorsOrigins } from '../config/cors.config';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  describeSocketAuthFailure,
+  SocketAuthError,
+} from '../auth/socket-auth-failure';
+import {
   isSocketSessionRevoked,
   SocketSessionRegistry,
 } from '../auth/socket-session-registry.service';
@@ -88,12 +92,10 @@ export class UserGateway implements OnGatewayInit {
           next();
         })
         .catch((error: unknown) => {
-          // The client only ever sees a bare "Unauthorized"; keep the real
-          // cause (never the token) in the server log.
+          // The client only ever sees a bare "Unauthorized"; keep a safe
+          // category for the real cause in the server log.
           this.logger.warn(
-            `Socket auth rejected: ${socket.id} - ${
-              error instanceof Error ? error.message : 'unknown error'
-            }`,
+            `Socket auth rejected: ${socket.id} - ${describeSocketAuthFailure(error)}`,
           );
           next(new Error('Unauthorized'));
         });
@@ -109,21 +111,27 @@ export class UserGateway implements OnGatewayInit {
   private async authenticate(socket: AuthenticatedSocket): Promise<void> {
     const token = this.extractAccessToken(socket);
     if (!token) {
-      throw new Error('Missing access token');
+      throw new SocketAuthError('missing_token', 'Missing access token');
     }
 
     const payload =
       await this.jwtService.verifyAsync<AccessTokenPayload>(token);
     const userId = this.getVerifiedUserId(payload);
     if (!userId || !Number.isInteger(payload.authVersion)) {
-      throw new Error('Access token has no valid user identity');
+      throw new SocketAuthError(
+        'invalid_identity',
+        'Access token has no valid user identity',
+      );
     }
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { authVersion: true },
     });
     if (!user || user.authVersion !== payload.authVersion) {
-      throw new Error('Access token credential generation is invalid');
+      throw new SocketAuthError(
+        'stale_credentials',
+        'Access token credential generation is invalid',
+      );
     }
 
     socket.data.userId = userId;
@@ -131,7 +139,10 @@ export class UserGateway implements OnGatewayInit {
     if (
       !this.socketSessions.register(socket, userId, user.authVersion, '/user')
     ) {
-      throw new Error('Access token credential generation is stale');
+      throw new SocketAuthError(
+        'stale_credentials',
+        'Access token credential generation is stale',
+      );
     }
     try {
       const userRoom = this.getUserRoom(userId);
@@ -140,7 +151,10 @@ export class UserGateway implements OnGatewayInit {
       // socket as `disconnected`, so check the underlying transport instead.
       if (socket.conn.readyState !== 'open' || isSocketSessionRevoked(socket)) {
         await socket.leave(userRoom);
-        throw new Error('Socket disconnected during room join');
+        throw new SocketAuthError(
+          'closed_during_setup',
+          'Socket disconnected during room join',
+        );
       }
     } catch (error) {
       // A socket refused in middleware never emits `disconnect`, which is what

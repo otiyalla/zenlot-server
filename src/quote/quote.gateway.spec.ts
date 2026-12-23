@@ -147,19 +147,55 @@ describe('QuoteGateway', () => {
       );
     });
 
-    it('logs the auth failure cause (not the token) and still disconnects the socket', async () => {
+    it.each([
+      [
+        'a refused token',
+        jest.fn().mockResolvedValue(null),
+        'invalid_identity',
+      ],
+      [
+        'an unexpected lookup failure',
+        jest
+          .fn()
+          .mockRejectedValue(
+            Object.assign(
+              new Error(
+                'query for private-user-id at postgresql://admin:hunter2@db',
+              ),
+              { code: 'P1001' },
+            ),
+          ),
+        'unexpected_error (P1001)',
+      ],
+    ])(
+      'logs only a safe category for %s and disconnects the socket',
+      async (_label, verifyToken, category) => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        const socket = makeSocket();
+
+        await startGateway(verifyToken)(socket);
+
+        expect(warn.mock.calls).toEqual([
+          [`Socket auth/setup failed: socket-1 - ${category}`],
+        ]);
+        expect(socket.disconnect).toHaveBeenCalledWith(true);
+      },
+    );
+
+    it('keeps sensitive details of a room setup failure out of the log', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-      const connect = startGateway(
-        jest.fn().mockRejectedValue(new Error('jwt expired')),
-      );
       const socket = makeSocket();
-
-      await connect(socket);
-
-      expect(warn).toHaveBeenCalledWith(
-        'Socket auth/setup failed: socket-1 - jwt expired',
+      socket.join.mockRejectedValue(
+        new Error('adapter redis://:hunter2@cache for private-user-id'),
       );
-      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+
+      await startGateway(
+        jest.fn().mockResolvedValue({ id: 'user-1', authVersion: 1 }),
+      )(socket);
+
+      expect(warn.mock.calls).toEqual([
+        ['Socket auth/setup failed: socket-1 - unexpected_error'],
+      ]);
       expect(socket.disconnect).toHaveBeenCalledWith(true);
     });
   });

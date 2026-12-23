@@ -13,6 +13,10 @@ import { getCorsOrigins } from '../config/cors.config';
 import { AuthService } from '../auth/auth.service';
 import { QuoteRequestDto } from './dto/quote-request.dto';
 import {
+  describeSocketAuthFailure,
+  SocketAuthError,
+} from '../auth/socket-auth-failure';
+import {
   isSocketSessionRevoked,
   SocketSessionRegistry,
 } from '../auth/socket-session-registry.service';
@@ -73,14 +77,17 @@ export class QuoteGateway implements OnModuleInit, OnModuleDestroy {
       try {
         const accessToken = this.extractAccessToken(socket);
         if (!accessToken) {
-          throw new Error('Missing access token');
+          throw new SocketAuthError('missing_token', 'Missing access token');
         }
 
         const user = (await this.authService.verifyToken(
           accessToken,
         )) as AuthUser | null;
         if (!user?.id || !Number.isInteger(user.authVersion)) {
-          throw new Error('Invalid socket identity');
+          throw new SocketAuthError(
+            'invalid_identity',
+            'Invalid socket identity',
+          );
         }
         if (
           !this.socketSessions.register(
@@ -102,7 +109,10 @@ export class QuoteGateway implements OnModuleInit, OnModuleDestroy {
         await socket.join(userRoom);
         if (socket.disconnected || isSocketSessionRevoked(socket)) {
           await socket.leave(userRoom);
-          throw new Error('Socket disconnected during room join');
+          throw new SocketAuthError(
+            'closed_during_setup',
+            'Socket disconnected during room join',
+          );
         }
 
         this.connectedSockets.add(socket.id);
@@ -125,9 +135,7 @@ export class QuoteGateway implements OnModuleInit, OnModuleDestroy {
         });
       } catch (error) {
         this.logger.warn(
-          `Socket auth/setup failed: ${socket.id} - ${
-            error instanceof Error ? error.message : 'unknown error'
-          }`,
+          `Socket auth/setup failed: ${socket.id} - ${describeSocketAuthFailure(error)}`,
         );
         Sentry.captureException(error, {
           extra: { socketId: socket.id, context: 'QuoteGateway.connection' },

@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, TokenExpiredError } from '@nestjs/jwt';
 import { Namespace, Socket } from 'socket.io';
 import { UserGateway } from './user.gateway';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,6 +29,7 @@ describe('UserGateway', () => {
       auth?: Record<string, unknown>;
       headers?: Record<string, unknown>;
     } = {},
+    overrides: { join?: jest.Mock } = {},
   ) => {
     const socket = {
       data: {},
@@ -43,6 +44,7 @@ describe('UserGateway', () => {
       join: jest.fn().mockResolvedValue(undefined),
       once: jest.fn(),
       disconnect: jest.fn(),
+      ...overrides,
     };
 
     return new Promise<{ error?: Error; socket: typeof socket }>((resolve) => {
@@ -92,9 +94,11 @@ describe('UserGateway', () => {
   describe('logging', () => {
     afterEach(() => jest.restoreAllMocks());
 
-    it('logs the real rejection cause but still answers the client with a bare Unauthorized', async () => {
+    it('logs a safe rejection category but still answers the client with a bare Unauthorized', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
-      jwtService.verifyAsync.mockRejectedValue(new Error('jwt expired'));
+      jwtService.verifyAsync.mockRejectedValue(
+        new TokenExpiredError('jwt expired', new Date()),
+      );
 
       const { error } = await connect({
         auth: { accessToken: 'secret-token' },
@@ -102,10 +106,42 @@ describe('UserGateway', () => {
 
       expect(error).toEqual(new Error('Unauthorized'));
       expect(warn).toHaveBeenCalledWith(
-        'Socket auth rejected: socket-1 - jwt expired',
+        'Socket auth rejected: socket-1 - token_expired',
       );
       expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
     });
+
+    it.each(['lookup', 'room join'])(
+      'keeps sensitive details of an unexpected %s failure out of the log',
+      async (stage) => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        const failure = Object.assign(
+          new Error(
+            'query for private-user-id at postgresql://admin:hunter2@db',
+          ),
+          { code: 'P1001' },
+        );
+        jwtService.verifyAsync.mockResolvedValue({
+          sub: 'user-1',
+          authVersion: 3,
+        });
+        if (stage === 'lookup') {
+          prisma.user.findUnique.mockRejectedValue(failure);
+        }
+
+        const { error } = await connect(
+          { auth: { accessToken: 'secret-token' } },
+          stage === 'room join'
+            ? { join: jest.fn().mockRejectedValue(failure) }
+            : {},
+        );
+
+        expect(error).toEqual(new Error('Unauthorized'));
+        expect(warn.mock.calls).toEqual([
+          ['Socket auth rejected: socket-1 - unexpected_error (P1001)'],
+        ]);
+      },
+    );
 
     it('logs the disconnect reason of an accepted socket', async () => {
       const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
