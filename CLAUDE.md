@@ -18,3 +18,15 @@ This applies to:
 - Threads confirmed as false positives (resolve after posting a clarifying reply).
 
 Do not leave fixed or dismissed threads open.
+
+## Branch and PR naming
+
+- Never use random or auto-generated branch names (e.g. `claude/...`). If the session starts on
+  one, create a properly named branch before pushing.
+- Branch: `<type>/<short-description>`, e.g. `fix/login-token-refresh`.
+- PR title: `<type>: <summary>`, e.g. `fix: refresh expired login token`. An optional scope is
+  fine: `fix(auth): ...`.
+- Types: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `perf`, `ci`.
+- For a Jira ticket, include its number and title:
+  - Branch: `fix/SCRUM-123-login-token-refresh`
+  - PR title: `[SCRUM-123] fix: <Jira ticket title>`
