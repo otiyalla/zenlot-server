@@ -581,7 +581,10 @@ export class CandleService {
       const last =
         existing.at(-1) ??
         (source && (await this.lastStoredBar(pair, timeframe, source, to)));
-      if (last && this.isOutdated(pair, timeframe, last, now)) stale = true;
+      // With no bar at all, only a closed market explains an empty chart.
+      stale = last
+        ? this.isOutdated(pair, timeframe, last, now)
+        : !isRegularlyClosed(pair, now);
     }
     return this.toSeries(pair, timeframe, existing, source, stale);
   }
