@@ -45,3 +45,15 @@ describe('ProviderBudget', () => {
     expect(budget.canUse('twelvedata', now + 60_000)).toBe(true);
   });
 });
+
+describe('ProviderBudget.callsInLastMinute', () => {
+  it('counts successes and failures, then forgets them after a minute', () => {
+    const budget = new ProviderBudget();
+    budget.recordSuccess('massive', 1_000);
+    budget.recordFailure('massive', true, 2_000);
+
+    expect(budget.callsInLastMinute('massive', 3_000)).toBe(2);
+    expect(budget.callsInLastMinute('oanda', 3_000)).toBe(0);
+    expect(budget.callsInLastMinute('massive', 61_500)).toBe(1);
+  });
+});

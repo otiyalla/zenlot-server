@@ -31,10 +31,26 @@ const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
 const ERROR_BACKOFF_BASE_MS = 1000;
 const ERROR_BACKOFF_MAX_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
 
 @Injectable()
 export class ProviderBudget {
   private readonly state = new Map<CandleSource, BudgetState>();
+  private readonly recent = new Map<CandleSource, number[]>();
+
+  /** Requests made to a provider, successful or not, in the last minute. */
+  callsInLastMinute(source: CandleSource, now: number = Date.now()): number {
+    const calls = (this.recent.get(source) ?? []).filter(
+      (at) => at > now - MINUTE_MS,
+    );
+    this.recent.set(source, calls);
+    return calls.length;
+  }
+
+  private recordCall(source: CandleSource, now: number): void {
+    this.callsInLastMinute(source, now);
+    this.recent.get(source)?.push(now);
+  }
 
   private get(source: CandleSource, now: number): BudgetState {
     let s = this.state.get(source);
@@ -65,6 +81,7 @@ export class ProviderBudget {
   }
 
   recordSuccess(source: CandleSource, now: number = Date.now()): void {
+    this.recordCall(source, now);
     const s = this.get(source, now);
     s.count += 1;
     s.consecutiveErrors = 0;
@@ -76,6 +93,7 @@ export class ProviderBudget {
     rateLimited: boolean,
     now: number = Date.now(),
   ): void {
+    this.recordCall(source, now);
     const s = this.get(source, now);
     if (rateLimited) {
       s.consecutiveErrors = 0;

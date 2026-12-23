@@ -1,4 +1,5 @@
 import { CandleService } from './candle.service';
+import { IngestionBudget } from './ingestion/ingestion-budget';
 import {
   Candle,
   CandleProvider,
@@ -222,6 +223,105 @@ describe('Automatic candle failover', () => {
       expect(chart.candles.every((c) => c.close === 2)).toBe(true);
     },
   );
+  describe('with the background call allowance', () => {
+    function ingestor(reserve: jest.Mock) {
+      const f = fixture();
+      const service = new CandleService(
+        f.db as never,
+        [f.primary, f.backup],
+        undefined,
+        undefined,
+        { reserve } as unknown as IngestionBudget,
+      );
+      return { ...f, service };
+    }
+
+    it.each(['massive', undefined] as const)(
+      'keeps the feed when it is spent (active feed: %s)',
+      async (source) => {
+        const reserve = jest.fn((s: CandleSource) =>
+          Promise.resolve(s !== 'massive'),
+        );
+        const { primary, backup, service, db, rows } = ingestor(reserve);
+        if (source) await db.candleFeed.upsert({ create: { source } });
+        else rows.length = 0;
+        db.candleFeed.upsert.mockClear();
+
+        await expect(service.refreshSeries('EURUSD', 'M15')).resolves.toBe(
+          'deferred',
+        );
+
+        expect(primary.fetchCandles).not.toHaveBeenCalled();
+        expect(backup.fetchCandles).not.toHaveBeenCalled();
+        expect(db.candleFeed.upsert).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not pick a backup for a new series with failover off', async () => {
+      delete process.env.CANDLE_FAILOVER_ENABLED;
+      const reserve = jest.fn((s: CandleSource) =>
+        Promise.resolve(s !== 'massive'),
+      );
+      const { backup, service, rows } = ingestor(reserve);
+      rows.length = 0;
+
+      await expect(service.refreshSeries('EURUSD', 'M15')).resolves.toBe(
+        'deferred',
+      );
+      expect(backup.fetchCandles).not.toHaveBeenCalled();
+    });
+
+    it('still fails over when the provider itself answers 429', async () => {
+      const { primary, backup, service, db } = ingestor(
+        jest.fn().mockResolvedValue(true),
+      );
+      await db.candleFeed.upsert({ create: { source: 'massive' } });
+      primary.fetchCandles.mockRejectedValue(
+        Object.assign(new Error('upstream'), {
+          isAxiosError: true,
+          response: { status: 429 },
+        }),
+      );
+
+      await expect(service.refreshSeries('EURUSD', 'M15')).resolves.toBe(
+        'refreshed',
+      );
+      expect(backup.fetchCandles).toHaveBeenCalledTimes(1);
+      expect(db.candleFeed.upsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ source: 'oanda' }),
+        }),
+      );
+    });
+
+    it('does not count a denied recovery probe as a failed one', async () => {
+      const allowed = { massive: true };
+      const reserve = jest.fn((s: CandleSource) =>
+        Promise.resolve(s !== 'massive' || allowed.massive),
+      );
+      const { service, db, primary } = ingestor(reserve);
+      await db.candleFeed.upsert({ create: { source: 'oanda' } });
+      const refreshAt = async (minutes: number) => {
+        jest.spyOn(Date, 'now').mockReturnValue(now + minutes * 60_000);
+        await service.refreshSeries('EURUSD', 'M15');
+      };
+      const active = async () => (await db.candleFeed.findUnique())?.source;
+
+      let minutes = 0;
+      while ((await active()) === 'oanda' && minutes < 600) {
+        // Every probe is first denied, then allowed on the next sweep.
+        allowed.massive = false;
+        await refreshAt(minutes);
+        allowed.massive = true;
+        await refreshAt(minutes + 1);
+        minutes += 15;
+      }
+
+      expect(await active()).toBe('massive');
+      expect(primary.fetchCandles).toHaveBeenCalled();
+    });
+  });
+
   it('refuses an incomplete backup and marks cached data stale', async () => {
     const { primary, backup, service, db, candles } = fixture();
     primary.fetchCandles.mockResolvedValue([]);
