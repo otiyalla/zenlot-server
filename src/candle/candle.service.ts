@@ -31,6 +31,7 @@ import {
   RefreshState,
 } from './ingestion/active-series';
 import { isBackgroundIngestionEnabled } from './ingestion/ingestion.config';
+import { BAR_CLOSE_GRACE_MS } from './ingestion/schedule';
 
 export interface CandleDto {
   /** UNIX timestamp in seconds (UTC) — the shape lightweight-charts expects. */
@@ -245,7 +246,14 @@ export class CandleService {
         );
         if (!result) return false;
         await this.saveCandles(pair, timeframe, result.candles, result.source);
-        return true;
+        // An answer without the latest closed bar still needs a retry.
+        const newest = result.candles[result.candles.length - 1];
+        return !this.hasTradingSlot(
+          pair,
+          newest.ts + barMs,
+          now - barMs - BAR_CLOSE_GRACE_MS,
+          barMs,
+        );
       }
       const series = await this.enqueue(
         pair,
@@ -327,8 +335,11 @@ export class CandleService {
     }
     if (live) void registry.touch(key, now);
 
-    const bars = source
-      ? await this.repairInteriorGaps(
+    let bars = existing;
+    let repairFailed = false;
+    if (source) {
+      try {
+        bars = await this.repairInteriorGaps(
           pair,
           timeframe,
           from,
@@ -336,14 +347,25 @@ export class CandleService {
           now,
           source,
           existing,
-        )
-      : existing;
+        );
+      } catch (error) {
+        // The stored bars are still good to show.
+        repairFailed = true;
+        this.logger.error(
+          `Candle gap repair failed for ${pair} ${timeframe}: ${(error as Error).message}`,
+        );
+        Sentry.captureException(error, {
+          extra: { context: 'CandleService.readIngested', pair, timeframe },
+        });
+      }
+    }
     return this.toSeries(
       pair,
       timeframe,
       bars,
       source,
-      live ? this.isDelayed(pair, timeframe, bars, state, now) : undefined,
+      repairFailed ||
+        (live ? this.isDelayed(pair, timeframe, bars, state, now) : undefined),
     );
   }
 
@@ -355,13 +377,18 @@ export class CandleService {
     const barMs = timeframeSpec(timeframe).durationMs;
     const now = Date.now();
     const source = await this.selectSource(pair, timeframe);
-    const bars = await this.readRange(
+    let bars = await this.readRange(
       pair,
       timeframe,
       now - DEFAULT_BAR_COUNT * barMs,
       now,
       source,
     );
+    if (!bars.length && source) {
+      // Subscribers still need the last known bar to be told it is delayed.
+      const last = await this.lastStoredBar(pair, timeframe, source, now);
+      if (last) bars = [last];
+    }
     const state = await this.series?.state({ pair, timeframe });
     return this.toSeries(
       pair,
@@ -705,32 +732,34 @@ export class CandleService {
     // A live socket still needs to tell an open chart that data is delayed even
     // after its most recent cached bar ages out of the short poll window.
     if (!cached.length && source && to - from <= 3 * duration) {
-      const args = {
-        where: { pair, timeframe, source, ts: { lte: new Date(to) } },
-        orderBy: { ts: 'desc' as const },
-      };
-      const [legacy, isolated] = await Promise.all([
-        this.prisma.candle.findFirst(args),
-        this.prisma.candleProviderBar.findFirst(args),
-      ]);
-      const last =
-        isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
-      if (
-        last &&
-        hasValidPrices({
-          ...last,
-          ts: +last.ts,
-          volume: last.volume ?? undefined,
-        })
-      ) {
-        cached.push({
-          ...last,
-          ts: +last.ts,
-          volume: last.volume ?? undefined,
-        });
-      }
+      const last = await this.lastStoredBar(pair, timeframe, source, to);
+      if (last) cached.push(last);
     }
     return this.toSeries(pair, timeframe, cached, source, true);
+  }
+
+  /** The newest stored bar up to `to`, however old. */
+  private async lastStoredBar(
+    pair: string,
+    timeframe: Timeframe,
+    source: CandleSource,
+    to: number,
+  ): Promise<Candle | undefined> {
+    const args = {
+      where: { pair, timeframe, source, ts: { lte: new Date(to) } },
+      orderBy: { ts: 'desc' as const },
+    };
+    const [legacy, isolated] = await Promise.all([
+      this.prisma.candle.findFirst(args),
+      process.env.CANDLE_FAILOVER_ENABLED === 'true'
+        ? this.prisma.candleProviderBar.findFirst(args)
+        : null,
+    ]);
+    const row =
+      isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
+    if (!row) return undefined;
+    const bar = { ...row, ts: +row.ts, volume: row.volume ?? undefined };
+    return hasValidPrices(bar) ? bar : undefined;
   }
 
   private async tryRecovery(

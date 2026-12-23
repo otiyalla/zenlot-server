@@ -7,7 +7,7 @@ export const WATCHED_REFRESH_MS = 5 * 60_000;
 /** Retry delay after a failed refresh. */
 export const RETRY_MS = 5 * 60_000;
 /** Give the provider this long to settle a bar after it closes. */
-const BAR_CLOSE_GRACE_MS = 60_000;
+export const BAR_CLOSE_GRACE_MS = 60_000;
 
 export function isDue(
   series: Series,

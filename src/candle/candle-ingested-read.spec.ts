@@ -275,6 +275,50 @@ describe('reads with background ingestion', () => {
     }
   });
 
+  it('retries when the provider omits the latest closed bar', async () => {
+    const { provider, fetchCandles, makeIngestor } = fixture(
+      bars(thisBar - 3 * HOUR),
+      fresh,
+    );
+    const bar = { open: 1, high: 2, low: 0.5, close: 1.2 };
+    const ingestor = makeIngestor(jest.fn().mockResolvedValue(true), [
+      provider,
+    ]);
+
+    fetchCandles.mockResolvedValueOnce([{ ts: thisBar - 2 * HOUR, ...bar }]);
+    await expect(ingestor.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+      'failed',
+    );
+    // The forming bar may be missing; only closed bars are required.
+    fetchCandles.mockResolvedValueOnce([{ ts: thisBar - HOUR, ...bar }]);
+    await expect(ingestor.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+      'refreshed',
+    );
+  });
+
+  it('serves stored bars as delayed when a gap repair cannot be saved', async () => {
+    const stored = bars(thisBar).filter(
+      (bar) => +bar.ts !== thisBar - 5 * HOUR,
+    );
+    const { service, db } = fixture(stored, fresh);
+    db.candle.createMany.mockRejectedValueOnce(new Error('write failed'));
+
+    const result = await service.getCandles(query);
+
+    expect(result.stale).toBe(true);
+    expect(result.candles.length).toBeGreaterThan(290);
+  });
+
+  it('pushes the last bar as delayed even when it is very old', async () => {
+    const old = thisBar - 400 * HOUR;
+    const { service, fetchCandles } = fixture(bars(old, 5), fresh);
+
+    const update = await service.getLiveUpdate('USDCAD', 'H1');
+
+    expect(update).toMatchObject({ bar: { time: old / 1000 }, stale: true });
+    expect(fetchCandles).not.toHaveBeenCalled();
+  });
+
   it('reports a refresh the provider could not serve', async () => {
     const { service, fetchCandles } = fixture(bars(thisBar - 2 * HOUR), fresh);
     fetchCandles.mockRejectedValue(new Error('429'));
