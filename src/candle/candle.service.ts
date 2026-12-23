@@ -24,6 +24,11 @@ import {
   isRegularlyClosed,
   isTradingSlot,
 } from './util/gap-detection.util';
+import {
+  dropOverlappingBars,
+  isOffGrid,
+  mayBeOffGrid,
+} from './util/bar-grid.util';
 import { ProviderBudget } from './util/provider-budget';
 import {
   ACTIVE_TTL_MS,
@@ -660,26 +665,89 @@ export class CandleService {
     existing: Candle[],
   ): Promise<Candle[]> {
     const barMs = timeframeSpec(timeframe).durationMs;
+    existing = await this.replaceOffGridBars(
+      pair,
+      timeframe,
+      from,
+      to,
+      now,
+      source,
+      existing,
+    );
     let repairs = 0;
     for (const gap of detectGaps(existing, from, to, barMs, now)) {
       if (gap.reason !== 'interior') continue;
       if (repairs >= MAX_INTERIOR_FILLS) break;
       const key = `${pair}:${timeframe}:${source}:${gap.from}:${gap.to}`;
-      if ((this.interiorRetry.get(key) ?? 0) > now) continue;
-      this.interiorRetry.delete(key);
-      this.interiorRetry.set(key, now + INTERIOR_RETRY_MS);
-      if (this.interiorRetry.size > MAX_INTERIOR_RETRY_KEYS) {
-        for (const oldest of this.interiorRetry.keys()) {
-          this.interiorRetry.delete(oldest);
-          break;
-        }
-      }
+      if (!this.claimRepair(key, now)) continue;
       repairs++;
-      await this.fillGap(pair, timeframe, gap.from, gap.to + barMs - 1, source);
+      await this.fillGap(
+        pair,
+        timeframe,
+        gap.from,
+        gap.to + barMs - 1,
+        source,
+        // Replacing off-grid bars can open a gap where another provider's bar
+        // is stored; that bar stays.
+        mayBeOffGrid(source, timeframe),
+      );
     }
     return repairs
       ? this.readRange(pair, timeframe, from, to, source)
       : existing;
+  }
+
+  /** False when this repair was already tried within the retry interval. */
+  private claimRepair(key: string, now: number): boolean {
+    if ((this.interiorRetry.get(key) ?? 0) > now) return false;
+    this.interiorRetry.delete(key);
+    this.interiorRetry.set(key, now + INTERIOR_RETRY_MS);
+    if (this.interiorRetry.size > MAX_INTERIOR_RETRY_KEYS) {
+      for (const oldest of this.interiorRetry.keys()) {
+        this.interiorRetry.delete(oldest);
+        break;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Fetch bars on the grid for the times only off-grid bars cover, in one
+   * request. The off-grid rows stay stored, and reads leave them out once the
+   * replacements exist, so a failed request loses nothing.
+   */
+  private async replaceOffGridBars(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    now: number,
+    source: CandleSource,
+    existing: Candle[],
+  ): Promise<Candle[]> {
+    const barMs = timeframeSpec(timeframe).durationMs;
+    // Live polls only need the newest bars; full charts do the repair.
+    if (!mayBeOffGrid(source, timeframe) || to - from <= 3 * barMs) {
+      return existing;
+    }
+    const offGrid = existing.filter((bar) => isOffGrid(bar.ts, barMs));
+    const last = offGrid.at(-1);
+    // Keyed on the last one: the first changes as a live window moves on.
+    if (
+      !last ||
+      !this.claimRepair(`${pair}:${timeframe}:${source}:grid:${last.ts}`, now)
+    ) {
+      return existing;
+    }
+    await this.fillGap(
+      pair,
+      timeframe,
+      Math.floor(offGrid[0].ts / barMs) * barMs,
+      Math.min(last.ts + barMs - 1, now),
+      source,
+      true,
+    );
+    return this.readRange(pair, timeframe, from, to, source);
   }
 
   private async loadResilientSeries(
@@ -819,7 +887,15 @@ export class CandleService {
       isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
     if (!row) return undefined;
     const bar = { ...row, ts: +row.ts, volume: row.volume ?? undefined };
-    return hasValidPrices(bar) ? bar : undefined;
+    if (!hasValidPrices(bar)) return undefined;
+    const barMs = timeframeSpec(timeframe).durationMs;
+    if (!mayBeOffGrid(source, timeframe) || !isOffGrid(bar.ts, barMs)) {
+      return bar;
+    }
+    // A bar on the grid that overlaps this one replaces it.
+    const from = bar.ts - barMs;
+    const bars = await this.readRange(pair, timeframe, from, to, source, 1);
+    return bars.at(-1) ?? bar;
   }
 
   private async tryRecovery(
@@ -963,8 +1039,9 @@ export class CandleService {
     from: number,
     to: number,
     source?: CandleSource,
+    keepOtherSources = false,
   ): Promise<GapFill> {
-    const key = `${pair}:${timeframe}:${source ?? 'any'}:${from}:${to}`;
+    const key = `${pair}:${timeframe}:${source ?? 'any'}:${from}:${to}:${keepOtherSources}`;
     const inflight = this.gapFillInflight.get(key);
     if (inflight) return inflight;
 
@@ -985,6 +1062,7 @@ export class CandleService {
             timeframe,
             result.candles,
             result.source,
+            keepOtherSources,
           );
           return { source: result.source, failed: false };
         }
@@ -998,8 +1076,54 @@ export class CandleService {
     return request;
   }
 
-  /** Stored bars in [from, to], oldest first; only the `newest` few if set. */
+  /**
+   * Stored bars in [from, to] without overlaps, oldest first; only the
+   * `newest` few if set.
+   */
   private async readRange(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    source?: CandleSource,
+    newest?: number,
+  ): Promise<Candle[]> {
+    const stored = await this.readStored(
+      pair,
+      timeframe,
+      from,
+      to,
+      source,
+      newest,
+    );
+    if (!mayBeOffGrid(source, timeframe)) return stored;
+
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const bars = dropOverlappingBars(stored, barMs);
+    // A bar just outside what was read can also replace an off-grid one, and a
+    // client may already hold it from another page.
+    const needsNeighbours = newest
+      ? stored.some((bar) => isOffGrid(bar.ts, barMs))
+      : bars.some(
+          (bar) =>
+            isOffGrid(bar.ts, barMs) &&
+            (bar.ts - barMs < from || bar.ts + barMs > to),
+        );
+    if (!needsNeighbours) return bars;
+    const wider = await this.readStored(
+      pair,
+      timeframe,
+      from - barMs,
+      to + barMs,
+      source,
+    );
+    const inRange = dropOverlappingBars(wider, barMs).filter(
+      (bar) => bar.ts >= from && bar.ts <= to,
+    );
+    return newest ? inRange.slice(-newest) : inRange;
+  }
+
+  private async readStored(
     pair: string,
     timeframe: Timeframe,
     from: number,
@@ -1116,6 +1240,7 @@ export class CandleService {
     timeframe: Timeframe,
     candles: Candle[],
     source: CandleSource,
+    keepOtherSources = false,
   ): Promise<void> {
     if (!candles.length) return;
     // One row per timestamp: ON CONFLICT cannot touch the same row twice.
@@ -1159,6 +1284,7 @@ export class CandleService {
     for (const row of rows) {
       const current = storedByTs.get(+row.ts);
       if (!current) added.push(row);
+      else if (keepOtherSources && current.source !== source) continue;
       else if (!isSameBar(current, row)) changed.push(row);
     }
 
@@ -1168,7 +1294,9 @@ export class CandleService {
         ? await this.prisma.candleProviderBar.createMany(args)
         : await this.prisma.candle.createMany(args);
       // A concurrent insert after the read must not discard this refresh.
-      if (inserted && inserted.count < added.length) changed.push(...added);
+      if (inserted && inserted.count < added.length && !keepOtherSources) {
+        changed.push(...added);
+      }
     }
     if (changed.length) await this.updateCandles(changed, isolated);
   }
