@@ -340,7 +340,7 @@ export class CandleService {
         // With bars already stored, the request may only have added history, so
         // whether the newest ones are due stays the job's call.
         if (!existing.length) {
-          await registry.markRefreshed(key, fetched.stale !== true);
+          await registry.markRefreshed(key, fetched.stale !== true, now);
         }
         await registry.touch(key, now);
       }

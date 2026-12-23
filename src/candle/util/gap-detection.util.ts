@@ -125,6 +125,7 @@ export function detectGaps(
   return gaps;
 }
 
+const HOUR_MS = 60 * 60_000;
 const METALS = /^(XAU|XAG)/;
 const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
@@ -138,6 +139,15 @@ export function isRegularlyClosed(pair: string, time: number): boolean {
     isForexWeekend(time) ||
     (METALS.test(pair) && NEW_YORK_CLOCK.format(time) === '17')
   );
+}
+
+/** Whether one regular closure covers all of [from, to]. */
+export function isSameClosure(pair: string, from: number, to: number): boolean {
+  // Closures start and end on the hour, and trading in between lasts longer.
+  for (let time = from; time < to; time += HOUR_MS) {
+    if (!isRegularlyClosed(pair, time)) return false;
+  }
+  return isRegularlyClosed(pair, to);
 }
 
 /** Whether the market trades for any part of the bar starting at `start`. */

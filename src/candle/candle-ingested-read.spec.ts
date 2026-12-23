@@ -133,6 +133,8 @@ describe('reads with background ingestion', () => {
     expect(series.markRefreshed).toHaveBeenCalledWith(
       { pair: 'USDCAD', timeframe: 'H1' },
       true,
+      // When the fetch started, not when it finished.
+      now,
     );
     // Registering earlier would let a sweep fetch the same window in parallel.
     expect(series.touch.mock.invocationCallOrder[0]).toBeGreaterThan(
