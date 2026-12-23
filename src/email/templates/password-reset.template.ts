@@ -1,8 +1,16 @@
+import {
+  emailButton,
+  emailPanel,
+  emailParagraph,
+  renderCustomerEmail,
+} from './customer-email-card';
 import { resolveSupportedEmailLanguage } from './language.util';
+import { escapeHtml, toHtmlName } from './name.util';
 
 type BuildPasswordResetTemplateParams = {
   fname: string;
-  password: string;
+  resetUrl: string;
+  expiresInMinutes: number;
   language: string;
   supportEmail: string;
 };
@@ -12,9 +20,15 @@ type PasswordResetTemplate = {
   html: string;
 };
 
+/**
+ * Emails a single-use link that opens the app's "set a new password" screen.
+ * Nothing about the account changes until the link is used, so the copy tells
+ * the recipient they can safely ignore an email they didn't ask for.
+ */
 export const buildPasswordResetTemplate = ({
   fname,
-  password,
+  resetUrl,
+  expiresInMinutes,
   language,
   supportEmail,
 }: BuildPasswordResetTemplateParams): PasswordResetTemplate => {
@@ -22,95 +36,73 @@ export const buildPasswordResetTemplate = ({
 
   const copyByLanguage = {
     en: {
-      subject: 'Password Reset Confirmation - Zenlot',
-      headline: '🔐 Password Reset',
-      greeting: 'Hello',
+      subject: 'Reset your Zenlot password',
+      headline: 'Reset your password',
+      greeting: 'Hi',
       resetMessage:
-        'Your password has been <strong>successfully reset</strong>. Please use the temporary password below to sign in:',
-      recommendation:
-        'For your security, we strongly recommend you change this password as soon as you sign in.',
+        'We received a request to reset your Zenlot password. Open the link on the device where Zenlot is installed to choose a new password.',
+      button: 'Set a new password',
+      expiry: `The link expires in ${expiresInMinutes} minutes and can only be used once.`,
+      fallback:
+        'If the button doesn’t open, copy and paste the reset link into your browser.',
       warning:
-        'If you did <strong>not</strong> request this password reset, please contact our support team immediately at',
-      footer: 'Thank you for choosing Zenlot.',
+        'You can ignore this email. Your password stays the same. If you keep receiving these emails, contact',
+      unexpected: 'Didn’t request a reset?',
     },
     fr: {
-      subject: 'Confirmation de reinitialisation du mot de passe - Zenlot',
-      headline: '🔐 Reinitialisation du mot de passe',
+      subject: 'Réinitialisez votre mot de passe Zenlot',
+      headline: 'Réinitialisez votre mot de passe',
       greeting: 'Bonjour',
       resetMessage:
-        'Votre mot de passe a ete <strong>reinitialise avec succes</strong>. Veuillez utiliser le mot de passe temporaire ci-dessous pour vous connecter :',
-      recommendation:
-        'Pour votre securite, nous vous recommandons fortement de changer ce mot de passe des votre connexion.',
+        'Nous avons reçu une demande de réinitialisation du mot de passe de votre compte Zenlot. Ouvrez le lien ci-dessous sur l’appareil où Zenlot est installé pour choisir un nouveau mot de passe :',
+      button: 'Choisir un nouveau mot de passe',
+      expiry: `Ce lien expire dans ${expiresInMinutes} minutes et ne peut être utilisé qu’une seule fois.`,
+      fallback:
+        'Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :',
       warning:
-        "Si vous n'avez <strong>pas</strong> demande cette reinitialisation de mot de passe, veuillez contacter immediatement notre equipe support a",
-      footer: "Merci d'utiliser Zenlot.",
+        'Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail : votre mot de passe reste inchangé. Si vous continuez à recevoir ces e-mails, contactez-nous à',
+      unexpected: 'Vous n’avez pas demandé cette réinitialisation ?',
     },
     es: {
-      subject: 'Confirmación de restablecimiento de contraseña - Zenlot',
-      headline: '🔐 Restablecimiento de contraseña',
+      subject: 'Restablece tu contraseña de Zenlot',
+      headline: 'Restablece tu contraseña',
       greeting: 'Hola',
       resetMessage:
-        'Tu contraseña se ha <strong>restablecido correctamente</strong>. Usa la contraseña temporal a continuación para iniciar sesión:',
-      recommendation:
-        'Por tu seguridad, te recomendamos encarecidamente cambiar esta contraseña en cuanto inicies sesión.',
+        'Recibimos una solicitud para restablecer la contraseña de tu cuenta de Zenlot. Abre el siguiente enlace en el dispositivo donde tienes instalado Zenlot para elegir una nueva contraseña:',
+      button: 'Elegir una nueva contraseña',
+      expiry: `Este enlace caduca en ${expiresInMinutes} minutos y solo se puede usar una vez.`,
+      fallback: 'Si el botón no funciona, copia este enlace en tu navegador:',
       warning:
-        'Si <strong>no</strong> solicitaste este restablecimiento de contraseña, contacta a nuestro equipo de soporte de inmediato en',
-      footer: 'Gracias por elegir Zenlot.',
+        'Si no solicitaste esto, puedes ignorar este correo: tu contraseña no cambia. Si sigues recibiendo estos correos, contáctanos en',
+      unexpected: '¿No solicitaste el restablecimiento?',
     },
   };
 
   const copy = copyByLanguage[supportedLanguage];
+  const safeName = toHtmlName(fname);
+  const safeUrl = escapeHtml(resetUrl);
+  const safeSupport = escapeHtml(supportEmail);
 
-  const html = `
-      <!-- Header -->
-          <div style="background-color:#f7f9fc; padding:20px; text-align:center; border-radius:8px;">
-            <h2 style="font-family:Arial, sans-serif; color:#333333; margin:0;">
-              ${copy.headline}
-            </h2>
-          </div>
-
-          <!-- Body -->
-          <div style="font-family:Arial, sans-serif; color:#444444; padding:24px; background-color:#ffffff; border-radius:8px; margin-top:16px;">
-            <p style="font-size:16px; margin:0;">
-              ${copy.greeting} <strong>${fname}</strong>,
-            </p>
-
-            <p style="font-size:16px; margin-top:12px;">
-              ${copy.resetMessage}
-            </p>
-
-            <div style="margin:16px 0; text-align:center;">
-              <span style="
-                display:inline-block;
-                background-color:#eef3fa;
-                color:#2a2a2a;
-                padding:12px 20px;
-                font-size:18px;
-                font-weight:bold;
-                border-radius:6px;
-                letter-spacing:1px;
-              ">
-                ${password}
-              </span>
-            </div>
-
-            <p style="font-size:16px; margin-top:12px;">
-              ${copy.recommendation}
-            </p>
-
-            <hr style="border:none; border-top:1px solid #e0e0e0; margin:24px 0;" />
-
-            <p style="font-size:14px; color:#888888;">
-              ${copy.warning}
-              <a href="mailto:${supportEmail}" style="color:#1A73E8;">${supportEmail}</a>.
-            </p>
-          </div>
-
-          <!-- Footer -->
-          <div style="text-align:center; margin-top:24px; font-family:Arial, sans-serif; font-size:14px; color:#888888;">
-            <p style="margin:0;">${copy.footer}</p>
-          </div>
-        `;
+  const html = renderCustomerEmail(
+    supportedLanguage,
+    'security',
+    copy.subject,
+    copy.headline,
+    [
+      emailParagraph(`${copy.greeting} <strong>${safeName}</strong>,`),
+      emailParagraph(copy.resetMessage),
+      emailButton(copy.button, safeUrl),
+      emailParagraph(copy.expiry),
+      emailParagraph(
+        `${copy.fallback}<br><a href="${safeUrl}" style="overflow-wrap:anywhere;word-break:break-word;color:#1857a7;">${safeUrl}</a>`,
+      ),
+      emailPanel(
+        copy.unexpected,
+        `${copy.warning} <a href="mailto:${safeSupport}">${safeSupport}</a>.`,
+        'amber',
+      ),
+    ].join(''),
+  );
 
   return {
     subject: copy.subject,

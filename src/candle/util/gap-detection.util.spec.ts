@@ -75,9 +75,7 @@ describe('detectGaps', () => {
     const existing = [bar(99 * HOUR), bar(100 * HOUR)];
     const gaps = detectGaps(existing, 99 * HOUR, recentNow, HOUR, recentNow);
 
-    expect(gaps).toEqual([
-      { from: 100 * HOUR, to: recentNow, reason: 'stale' },
-    ]);
+    expect(gaps).toEqual([{ from: 99 * HOUR, to: recentNow, reason: 'stale' }]);
   });
 
   it.each([
@@ -156,7 +154,7 @@ describe('detectGaps', () => {
     const existing = [bar(98 * HOUR), bar(99 * HOUR)];
     const gaps = detectGaps(existing, 98 * HOUR, 99 * HOUR, HOUR, recentNow);
     expect(gaps).toContainEqual({
-      from: 99 * HOUR,
+      from: 98 * HOUR,
       to: recentNow,
       reason: 'stale',
     });
@@ -168,7 +166,7 @@ describe('detectGaps', () => {
 
     const gaps = detectGaps(existing, 98 * HOUR, 98 * HOUR, HOUR, recentNow);
 
-    expect(gaps).toEqual([{ from: 99 * HOUR, to: recentNow, reason: 'stale' }]);
+    expect(gaps).toEqual([{ from: 98 * HOUR, to: recentNow, reason: 'stale' }]);
     expect(gaps.every((gap) => gap.from <= gap.to)).toBe(true);
   });
 
@@ -181,6 +179,57 @@ describe('detectGaps', () => {
       from: 99 * HOUR,
       to: recentNow,
       reason: 'tail',
+    });
+  });
+
+  it('skips an intraday interior gap spanning a regular market closure', () => {
+    const fridayCloseBar = Date.UTC(2026, 7, 7, 20);
+    const sundayOpenBar = Date.UTC(2026, 7, 9, 21);
+    expect(
+      detectGaps(
+        [bar(fridayCloseBar), bar(sundayOpenBar)],
+        fridayCloseBar,
+        sundayOpenBar,
+        HOUR,
+        sundayOpenBar + 4 * HOUR,
+      ),
+    ).toEqual([]);
+  });
+
+  it('does not retry a daily slot entirely inside the regular weekend closure', () => {
+    const day = 24 * HOUR;
+    const friday = Date.UTC(2026, 10, 27);
+    const monday = friday + 3 * day;
+    const gaps = detectGaps(
+      [bar(friday), bar(monday)],
+      friday,
+      monday,
+      day,
+      monday + 5 * day,
+    );
+    // Saturday is wholly closed; Sunday might contain a reopening bar,
+    // depending on the provider's session convention.
+    expect(gaps).toEqual([
+      { from: friday + 2 * day, to: friday + 2 * day, reason: 'interior' },
+    ]);
+  });
+
+  it('finds a missing daily bar on an aligned daily series', () => {
+    const day = 24 * HOUR;
+    const monday = Date.UTC(2026, 10, 30);
+    const wednesday = monday + 2 * day;
+    expect(
+      detectGaps(
+        [bar(monday), bar(wednesday)],
+        monday,
+        wednesday,
+        day,
+        wednesday + 5 * day,
+      ),
+    ).toContainEqual({
+      from: monday + day,
+      to: monday + day,
+      reason: 'interior',
     });
   });
 });

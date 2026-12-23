@@ -1,3 +1,4 @@
+import { ValidationPipe } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import {
@@ -11,25 +12,31 @@ import { AuthService } from '../auth/auth.service';
 import { CandleController } from './candle.controller';
 import { CandleService } from './candle.service';
 
-jest.mock('./dto/candle-query.dto', () => ({
-  CandleQueryDto: class CandleQueryDto {},
-}));
-
 describe('CandleController authentication', () => {
   let app: NestFastifyApplication;
-  let authService: { verify: jest.Mock };
+  let authService: { verify: jest.Mock; verifyToken: jest.Mock };
   let candleService: { getCandles: jest.Mock };
 
   beforeAll(async () => {
     authService = {
-      verify: jest.fn().mockResolvedValue({ id: 'user-id' }),
+      verify: jest.fn(),
+      verifyToken: jest.fn().mockResolvedValue({ id: 'user-id' }),
     };
     candleService = {
       getCandles: jest.fn().mockResolvedValue({
         symbol: 'EURUSD',
         timeframe: 'H1',
-        source: 'cache',
-        candles: [],
+        precision: 5,
+        source: 'massive',
+        candles: [
+          {
+            time: 1_796_126_400,
+            open: 1.08,
+            high: 1.09,
+            low: 1.07,
+            close: 1.085,
+          },
+        ],
       }),
     };
 
@@ -53,6 +60,14 @@ describe('CandleController authentication', () => {
 
     app = moduleRef.createNestApplication<NestFastifyApplication>(
       new FastifyAdapter(),
+    );
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        transformOptions: { enableImplicitConversion: true },
+      }),
     );
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
@@ -89,26 +104,58 @@ describe('CandleController authentication', () => {
       message: 'No tokens provided',
       statusCode: 401,
     });
-    expect(authService.verify).not.toHaveBeenCalled();
+    expect(authService.verifyToken).not.toHaveBeenCalled();
     expect(candleService.getCandles).not.toHaveBeenCalled();
   });
 
   it('allows GET /candle with a valid access token', async () => {
     const response = await app.inject({
       method: 'GET',
-      url: '/candle?symbol=EURUSD&timeframe=H1',
+      url: '/candle?symbol=EURUSD&timeframe=H1&from=1796126400000&to=1796130000000',
       headers: {
         accesstoken: 'valid-access-token',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(authService.verify).toHaveBeenCalledWith('valid-access-token', '');
+    expect(authService.verifyToken).toHaveBeenCalledWith('valid-access-token');
+    expect(authService.verify).not.toHaveBeenCalled();
     expect(candleService.getCandles).toHaveBeenCalledWith({
       symbol: 'EURUSD',
       timeframe: 'H1',
-      from: undefined,
-      to: undefined,
+      from: 1_796_126_400_000,
+      to: 1_796_130_000_000,
     });
+    expect(response.json()).toEqual({
+      symbol: 'EURUSD',
+      timeframe: 'H1',
+      precision: 5,
+      source: 'massive',
+      candles: [
+        {
+          time: 1_796_126_400,
+          open: 1.08,
+          high: 1.09,
+          low: 1.07,
+          close: 1.085,
+        },
+      ],
+    });
+  });
+
+  it.each([
+    'symbol=EURUSD&timeframe=W1',
+    'symbol=EURUSD&timeframe=H1&from=10&to=1',
+    'symbol=EURUSD&timeframe=H1&from=nope',
+  ])('rejects invalid candle queries: %s', async (query) => {
+    candleService.getCandles.mockClear();
+    const response = await app.inject({
+      method: 'GET',
+      url: `/candle?${query}`,
+      headers: { accesstoken: 'valid-access-token' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(candleService.getCandles).not.toHaveBeenCalled();
   });
 });

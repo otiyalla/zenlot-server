@@ -1,9 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { DECORATORS } from '@nestjs/swagger/dist/constants';
 import { EvaluationController } from './evaluation.controller';
 import { TradingPlanService } from './trading-plan.service';
 import { EvaluationService } from './evaluation.service';
 import { PostTradeGradingService } from './post-trade-grading.service';
 import { BehavioralReportService } from './behavioral-report.service';
+import { SetupPatternService } from './setup-pattern.service';
 import { AuthenticatedRequest } from '../user/interfaces/authenticated-request.interface';
 import { SubmitChecklistDto } from './dto/submit-checklist.dto';
 import { UpsertTradingPlanDto } from './dto/upsert-trading-plan.dto';
@@ -23,6 +25,7 @@ describe('EvaluationController', () => {
   let getVerdictForTrade: jest.Mock;
   let getOrGenerate: jest.Mock;
   let statsSummary: jest.Mock;
+  let listSetupPatterns: jest.Mock;
 
   beforeEach(async () => {
     getCurrentPlan = jest.fn().mockResolvedValue(null);
@@ -34,6 +37,11 @@ describe('EvaluationController', () => {
     getVerdictForTrade = jest.fn().mockResolvedValue({ verdict: 'good_trade' });
     getOrGenerate = jest.fn().mockResolvedValue({ id: 'report-1' });
     statsSummary = jest.fn().mockResolvedValue({ winRate: 0.5 });
+    listSetupPatterns = jest
+      .fn()
+      .mockResolvedValue([
+        { name: 'Head and Shoulders', usageCount: 3, lastUsedAt: 'ts' },
+      ]);
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [EvaluationController],
@@ -51,6 +59,10 @@ describe('EvaluationController', () => {
           provide: BehavioralReportService,
           useValue: { getOrGenerate, statsSummary },
         },
+        {
+          provide: SetupPatternService,
+          useValue: { list: listSetupPatterns },
+        },
       ],
     }).compile();
 
@@ -60,6 +72,16 @@ describe('EvaluationController', () => {
   it('GET /plan delegates to the plan service with the user id', async () => {
     await controller.getPlan(req);
     expect(getCurrentPlan).toHaveBeenCalledWith('u1');
+  });
+
+  it('GET /setup-patterns returns the library scoped to the caller', async () => {
+    const result = await controller.getSetupPatterns(req);
+
+    // Scoped by the token's user id, never by a client-supplied one.
+    expect(listSetupPatterns).toHaveBeenCalledWith('u1');
+    expect(result).toEqual([
+      { name: 'Head and Shoulders', usageCount: 3, lastUsedAt: 'ts' },
+    ]);
   });
 
   it('PUT /plan delegates to savePlan', async () => {
@@ -107,7 +129,7 @@ describe('EvaluationController', () => {
     expect(getOrGenerate).toHaveBeenCalledWith('u1', 90, 'fr');
   });
 
-  it('GET /behavioral-report sets 204 + insufficient_data body when < 10 trades', async () => {
+  it('GET /behavioral-report returns 200 + insufficient_data body when < 10 trades', async () => {
     getOrGenerate.mockResolvedValueOnce({
       insufficientData: true,
       tradesRequired: 10,
@@ -116,12 +138,31 @@ describe('EvaluationController', () => {
     const status = jest.fn();
     const reply = { status } as never;
     const result = await controller.getBehavioralReport(req, reply, undefined);
-    expect(status).toHaveBeenCalledWith(204);
+    // No 204: Fastify strips 204 bodies, and the client keys off the marker.
+    expect(status).not.toHaveBeenCalled();
     expect(result).toEqual({
       message: 'insufficient_data',
       tradesRequired: 10,
       tradesEvaluated: 3,
     });
+  });
+
+  it('documents the insufficient_data case as a 200 in Swagger, not a 204', () => {
+    const handler = EvaluationController.prototype.getBehavioralReport;
+    const responses = Reflect.getMetadata(
+      DECORATORS.API_RESPONSE,
+      handler,
+    ) as Record<string, { description: string }>;
+    const operation = Reflect.getMetadata(
+      DECORATORS.API_OPERATION,
+      handler,
+    ) as {
+      summary: string;
+    };
+
+    expect(Object.keys(responses)).toEqual(['200']);
+    expect(responses['200'].description).toContain('insufficient_data');
+    expect(operation.summary).not.toContain('204');
   });
 
   it('GET /stats/summary delegates to statsSummary', async () => {

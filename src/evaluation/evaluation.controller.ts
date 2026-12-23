@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  HttpStatus,
   Param,
   Post,
   Put,
@@ -29,6 +28,7 @@ import {
 } from './behavioral-report.service';
 import { UpsertTradingPlanDto } from './dto/upsert-trading-plan.dto';
 import { SubmitChecklistDto } from './dto/submit-checklist.dto';
+import { SetupPatternService } from './setup-pattern.service';
 import { DEFAULT_PERIOD_DAYS } from './engine';
 
 /**
@@ -49,6 +49,7 @@ export class EvaluationController {
     private readonly evaluationService: EvaluationService,
     private readonly postTradeGrading: PostTradeGradingService,
     private readonly behavioralReports: BehavioralReportService,
+    private readonly setupPatterns: SetupPatternService,
   ) {}
 
   @Get('plan')
@@ -61,6 +62,23 @@ export class EvaluationController {
   })
   getPlan(@Request() req: AuthenticatedRequest) {
     return this.tradingPlanService.getCurrentPlan(req.user.id);
+  }
+
+  @Get('setup-patterns')
+  @ApiOperation({
+    summary:
+      "The authenticated user's custom setup pattern names, most-used first",
+    description:
+      'Feeds the autocomplete under the checklist\'s "Other" pattern option. ' +
+      'The library is capped per user, so the whole list is returned and the ' +
+      'client filters it locally as the trader types.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Custom pattern names with their usage counts.',
+  })
+  getSetupPatterns(@Request() req: AuthenticatedRequest) {
+    return this.setupPatterns.list(req.user.id);
   }
 
   @Put('plan')
@@ -176,19 +194,20 @@ export class EvaluationController {
   @ApiOperation({
     summary:
       'Latest behavioral-intelligence report, regenerating if stale. Returns ' +
-      '204 with an insufficient_data body when the user has < 10 evaluated ' +
-      'trades.',
+      '200 with an insufficient_data body instead when the user has < 10 ' +
+      'evaluated trades.',
   })
   @ApiQuery({
     name: 'period_days',
     required: false,
     description: 'Rolling analysis window in days (default 90).',
   })
-  @ApiResponse({ status: 200, description: 'The behavioral report.' })
   @ApiResponse({
-    status: 204,
+    status: 200,
     description:
-      '{ message: "insufficient_data", tradesRequired: 10, tradesEvaluated: N }',
+      'The behavioral report, or { message: "insufficient_data", ' +
+      'tradesRequired: 10, tradesEvaluated: N } when fewer than 10 trades ' +
+      'have been evaluated.',
   })
   async getBehavioralReport(
     @Request() req: AuthenticatedRequest,
@@ -203,10 +222,8 @@ export class EvaluationController {
     );
 
     if (isInsufficientData(result)) {
-      // Spec 11: 204 with a discriminator body. Fastify omits the body on a
-      // standards-compliant 204; the client keys off the status. We still
-      // return the payload so non-stripping clients and tests can read it.
-      reply.status(HttpStatus.NO_CONTENT);
+      // A 200 with a discriminator body (not 204: Fastify strips 204 bodies).
+      // The client keys off the `insufficient_data` marker.
       return {
         message: 'insufficient_data',
         tradesRequired: result.tradesRequired,
@@ -220,8 +237,10 @@ export class EvaluationController {
   @Get('stats/summary')
   @ApiOperation({
     summary:
-      'Aggregate evaluation stats across ALL of the user’s evaluated trades ' +
-      '(avgProcessScore, goodTradeRate, luckyTradeRate, winRate, avgRMultiple).',
+      'Aggregate evaluation stats across ALL of the user’s evaluated trades — ' +
+      'the full report stats block (avgProcessScore, avgSetupQuality, ' +
+      'avgPlanAdherence, avgExecutionScore, goodTradeRate, luckyTradeRate, ' +
+      'winRate, avgRMultiple, best/worstProcessScore) plus tradesEvaluated.',
   })
   @ApiResponse({ status: 200, description: 'The aggregate stats summary.' })
   getStatsSummary(@Request() req: AuthenticatedRequest) {

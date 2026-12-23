@@ -1,8 +1,15 @@
+import {
+  emailList,
+  emailPanel,
+  emailParagraph,
+  renderCustomerEmail,
+} from './customer-email-card';
 import { EmailAttachment } from '../interfaces/email-transport.interface';
 import {
   getLocaleForLanguage,
   resolveSupportedEmailLanguage,
 } from './language.util';
+import { toHtmlName } from './name.util';
 
 type BuildAccountDeletionNoticeTemplateParams = {
   email: string;
@@ -36,21 +43,19 @@ export const buildAccountDeletionNoticeTemplate = ({
   const copyByLanguage = {
     en: {
       subject: 'Action Required: Account Deletion Notice',
-      headline: '🗑️ Account Deletion Scheduled',
+      headline: 'Account deletion scheduled',
+      dateLabel: 'Scheduled deletion',
+      unexpected: 'Didn’t request deletion?',
       greeting: 'Hi',
-      scheduledMessage:
-        'Your Zenlot account is scheduled for deletion. This is a final step and will take place in:',
-      gracePeriodIntro:
-        'During this <strong>grace period</strong>, you still have options:',
-      restoreBullet: 'Sign in to your account to <strong>restore it</strong>',
-      exportBullet: 'Export your trading data',
-      supportBullet: 'Contact our support team for help',
+      scheduledMessage: 'Your Zenlot account is scheduled for deletion.',
+      gracePeriodIntro: 'Before that date, you can:',
+      restoreBullet: 'Sign in to restore your account and cancel the deletion.',
+      exportBullet: 'Export your trading data.',
+      supportBullet: 'Contact Zenlot support for help.',
       permanentDeletionMessage: (daysLabel: string) =>
         `After <strong>${daysLabel}</strong>, your account and all associated data will be <strong>permanently deleted</strong> and cannot be recovered.`,
-      calendarMessage:
-        'We have also attached a calendar event for the scheduled deletion date to help you keep track.',
-      securityNotice:
-        'If you did <strong>not</strong> request this deletion, you can cancel it by signing in to your account immediately.',
+      calendarMessage: 'A calendar event is attached so you can keep track.',
+      securityNotice: 'Sign in to Zenlot right away to cancel it.',
       footerTeam: 'Zenlot Support Team',
       icsSummary: 'Zenlot account deletion',
       icsDescription: (deletionDateDisplay: string) =>
@@ -59,7 +64,9 @@ export const buildAccountDeletionNoticeTemplate = ({
     },
     fr: {
       subject: 'Action requise : avis de suppression de compte',
-      headline: '🗑️ Suppression du compte planifiee',
+      headline: 'Suppression du compte planifiée',
+      dateLabel: 'Date prévue de suppression',
+      unexpected: 'Vous n’avez pas demandé la suppression ?',
       greeting: 'Bonjour',
       scheduledMessage:
         "La suppression de votre compte Zenlot est planifiee. Il s'agit de l'etape finale et elle aura lieu dans :",
@@ -84,7 +91,9 @@ export const buildAccountDeletionNoticeTemplate = ({
     },
     es: {
       subject: 'Acción requerida: aviso de eliminación de cuenta',
-      headline: '🗑️ Eliminación de cuenta programada',
+      headline: 'Eliminación de cuenta programada',
+      dateLabel: 'Fecha de eliminación prevista',
+      unexpected: '¿No solicitaste la eliminación?',
       greeting: 'Hola',
       scheduledMessage:
         'Tu cuenta de Zenlot está programada para su eliminación. Este es el paso final y tendrá lugar en:',
@@ -151,60 +160,28 @@ export const buildAccountDeletionNoticeTemplate = ({
     'END:VCALENDAR',
   ].join('\r\n');
 
-  const html = `
-      <!-- Header -->
-        <div style="background-color:#f7f9fc; padding:20px; text-align:center; border-radius:8px;">
-          <h2 style="font-family:Arial, sans-serif; color:#333333; margin:0;">
-            ${copy.headline}
-          </h2>
-        </div>
-
-        <!-- Body -->
-        <div style="background-color:#ffffff; padding:24px; border-radius:8px; font-family:Arial, sans-serif; color:#444444; margin-top:16px;">
-
-          <p style="font-size:16px; margin:0;">
-            ${copy.greeting} <strong>${userName}</strong>,
-          </p>
-
-          <p style="font-size:16px; margin-top:12px;">
-            ${copy.scheduledMessage}
-          </p>
-
-          <p style="font-size:18px; font-weight:bold; color:#D32F2F; margin:12px 0;">
-            ${daysLabel} - <strong>${deletionDateDisplay}</strong>
-          </p>
-
-          <p style="font-size:16px;">
-            ${copy.gracePeriodIntro}
-          </p>
-
-          <ul style="font-size:16px; color:#444444; margin-top:8px;">
-            <li>${copy.restoreBullet}</li>
-            <li>${copy.exportBullet}</li>
-            <li>${copy.supportBullet}</li>
-          </ul>
-
-          <p style="font-size:16px; margin-top:12px;">
-            ${copy.permanentDeletionMessage(daysLabel)}
-          </p>
-
-          <p style="font-size:16px;">
-            ${copy.calendarMessage}
-          </p>
-
-          <hr style="border:none; border-top:1px solid #E0E0E0; margin:24px 0;" />
-
-          <p style="font-size:14px; color:#888888;">
-            ${copy.securityNotice}
-          </p>
-
-        </div>
-
-        <!-- Footer -->
-        <div style="margin-top:24px; text-align:center; font-family:Arial, sans-serif; font-size:14px; color:#888888;">
-          <p style="margin:0;">${copy.footerTeam}</p>
-        </div>
-      `;
+  const html = renderCustomerEmail(
+    supportedLanguage,
+    'security',
+    copy.subject,
+    copy.headline,
+    [
+      emailParagraph(
+        `${copy.greeting} <strong>${toHtmlName(userName)}</strong>,`,
+      ),
+      emailParagraph(copy.scheduledMessage),
+      emailPanel(
+        copy.dateLabel,
+        `${deletionDateDisplay}<br>${daysLabel}`,
+        'amber',
+      ),
+      emailParagraph(copy.gracePeriodIntro),
+      emailList([copy.restoreBullet, copy.exportBullet, copy.supportBullet]),
+      emailParagraph(copy.permanentDeletionMessage(daysLabel)),
+      emailParagraph(copy.calendarMessage),
+      emailPanel(copy.unexpected, copy.securityNotice, 'amber'),
+    ].join(''),
+  );
 
   return {
     subject: copy.subject,

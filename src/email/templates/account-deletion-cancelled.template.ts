@@ -1,7 +1,13 @@
 import {
+  emailPanel,
+  emailParagraph,
+  renderCustomerEmail,
+} from './customer-email-card';
+import {
   getLocaleForLanguage,
   resolveSupportedEmailLanguage,
 } from './language.util';
+import { escapeHtml, toHtmlName } from './name.util';
 
 type BuildAccountDeletionCancelledTemplateParams = {
   userName: string;
@@ -30,18 +36,22 @@ export const buildAccountDeletionCancelledTemplate = ({
   const copyByLanguage = {
     en: {
       subject: 'Account Deletion Cancelled - Zenlot',
-      headline: '✅ Account Deletion Cancelled',
+      headline: 'Account deletion cancelled',
+      unexpected: 'Didn’t cancel the deletion?',
+      contact: 'Contact Zenlot support at',
       greeting: 'Hi',
       cancelledMessage:
-        'Your Zenlot account deletion has been <strong>cancelled</strong>. Your account and data are safe.',
-      cancellationLabel: 'Cancellation time',
+        'The scheduled deletion was cancelled. Your account and its data are still available.',
+      cancellationLabel: 'Cancellation confirmed',
       securityMessage:
         'If you did <strong>not</strong> request this change, please contact our support team at',
       footerTeam: 'Zenlot Support Team',
     },
     fr: {
       subject: 'Suppression du compte annulee - Zenlot',
-      headline: '✅ Suppression du compte annulee',
+      headline: 'Suppression du compte annulée',
+      unexpected: 'Vous n’avez pas annulé la suppression ?',
+      contact: 'Contactez l’assistance Zenlot à',
       greeting: 'Bonjour',
       cancelledMessage:
         'La suppression de votre compte Zenlot a ete <strong>annulee</strong>. Votre compte et vos donnees sont en securite.',
@@ -52,7 +62,9 @@ export const buildAccountDeletionCancelledTemplate = ({
     },
     es: {
       subject: 'Eliminación de cuenta cancelada - Zenlot',
-      headline: '✅ Eliminación de cuenta cancelada',
+      headline: 'Eliminación de cuenta cancelada',
+      unexpected: '¿No cancelaste la eliminación?',
+      contact: 'Contacta con el soporte de Zenlot en',
       greeting: 'Hola',
       cancelledMessage:
         'La eliminación de tu cuenta de Zenlot ha sido <strong>cancelada</strong>. Tu cuenta y tus datos están a salvo.',
@@ -75,42 +87,25 @@ export const buildAccountDeletionCancelledTemplate = ({
     timeZoneName: 'short',
   });
 
-  const html = `
-      <!-- Header -->
-        <div style="background-color:#f7f9fc; padding:20px; text-align:center; border-radius:8px;">
-          <h2 style="font-family:Arial, sans-serif; color:#333333; margin:0;">
-            ${copy.headline}
-          </h2>
-        </div>
-
-        <!-- Body -->
-        <div style="background-color:#ffffff; padding:24px; border-radius:8px; font-family:Arial, sans-serif; color:#444444; margin-top:16px;">
-
-          <p style="font-size:16px; margin:0;">
-            ${copy.greeting} <strong>${userName}</strong>,
-          </p>
-
-          <p style="font-size:16px; margin-top:12px;">
-            ${copy.cancelledMessage}
-          </p>
-
-          <p style="font-size:16px; margin-top:12px;">
-            ${copy.cancellationLabel}: <strong>${cancelledAtDisplay}</strong>
-          </p>
-
-          <hr style="border:none; border-top:1px solid #E0E0E0; margin:24px 0;" />
-
-          <p style="font-size:14px; color:#888888;">
-            ${copy.securityMessage}
-            <a href="mailto:${supportEmail}" style="color:#1A73E8;">${supportEmail}</a>.
-          </p>
-        </div>
-
-        <!-- Footer -->
-        <div style="margin-top:24px; text-align:center; font-family:Arial, sans-serif; font-size:14px; color:#888888;">
-          <p style="margin:0;">${copy.footerTeam}</p>
-        </div>
-      `;
+  const safeSupport = escapeHtml(supportEmail);
+  const html = renderCustomerEmail(
+    supportedLanguage,
+    'security',
+    copy.subject,
+    copy.headline,
+    [
+      emailParagraph(
+        `${copy.greeting} <strong>${toHtmlName(userName)}</strong>,`,
+      ),
+      emailParagraph(copy.cancelledMessage),
+      emailPanel(copy.cancellationLabel, cancelledAtDisplay, 'green'),
+      emailPanel(
+        copy.unexpected,
+        `${copy.contact} <a href="mailto:${safeSupport}">${safeSupport}</a>.`,
+        'amber',
+      ),
+    ].join(''),
+  );
 
   return {
     subject: copy.subject,

@@ -1,6 +1,13 @@
+import { CurrentEmailVerificationController } from './current-email-verification.controller';
+import { CurrentEmailVerificationService } from './current-email-verification.service';
+import { AccountRecoveryController } from './account-recovery.controller';
+import { AccountRecoveryService } from './account-recovery.service';
 import { Module } from '@nestjs/common';
+import { BullModule } from '@nestjs/bullmq';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
+import { EmailChangeController } from './email-change.controller';
+import { EmailChangeService } from './email-change.service';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { defaultExpiresIn, resolveExpiration } from './auth.constants';
@@ -11,6 +18,10 @@ import { EmailModule } from '../email/email.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { AuditModule } from '../audit/audit.module';
 import { SocketSessionModule } from './socket-session.module';
+import {
+  REFRESH_TOKEN_CLEANUP_QUEUE,
+  RefreshTokenCleanupProcessor,
+} from './refresh-token-cleanup.processor';
 
 @Module({
   imports: [
@@ -20,6 +31,7 @@ import { SocketSessionModule } from './socket-session.module';
     AnalyticsModule,
     AuditModule,
     SocketSessionModule,
+    BullModule.registerQueue({ name: REFRESH_TOKEN_CLEANUP_QUEUE }),
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],
@@ -36,12 +48,21 @@ import { SocketSessionModule } from './socket-session.module';
   ],
   providers: [
     AuthService,
+    EmailChangeService,
+    CurrentEmailVerificationService,
+    AccountRecoveryService,
+    RefreshTokenCleanupProcessor,
     {
       provide: APP_GUARD,
       useClass: AuthGuard,
     },
   ],
-  controllers: [AuthController],
+  controllers: [
+    AuthController,
+    EmailChangeController,
+    CurrentEmailVerificationController,
+    AccountRecoveryController,
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}
