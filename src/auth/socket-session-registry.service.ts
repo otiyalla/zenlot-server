@@ -86,6 +86,20 @@ export class SocketSessionRegistry implements OnModuleDestroy {
     return true;
   }
 
+  /** Drops a registered socket that was refused before it finished connecting. */
+  release(
+    socket: RegistrySocket,
+    userId: string,
+    namespace: AuthenticatedSocketNamespace,
+  ): void {
+    const key = this.sessionKey(namespace, socket.id);
+    const session = this.sessionsByUser.get(userId)?.get(key);
+    if (session?.socket !== socket) return;
+
+    socket.off('disconnect', session.cleanup);
+    this.unregister(userId, key, socket);
+  }
+
   advanceAuthVersion(userId: string, authVersion: number): number {
     const currentFloor = this.minimumAuthVersions.get(userId);
     let floor = currentFloor;
