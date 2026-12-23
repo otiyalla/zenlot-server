@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Socket } from 'socket.io';
 import { QuoteGateway } from './quote.gateway';
@@ -89,5 +90,113 @@ describe('QuoteGateway', () => {
     await response;
 
     expect(client.emit).not.toHaveBeenCalled();
+  });
+
+  describe('connection logging', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    const startGateway = (verifyToken: jest.Mock) => {
+      let onConnection!: (socket: Socket) => Promise<void>;
+      const instance = new QuoteGateway(
+        {} as QuoteService,
+        { verifyToken } as unknown as AuthService,
+        {
+          register: jest.fn().mockReturnValue(true),
+        } as unknown as SocketSessionRegistry,
+      );
+      instance.server = {
+        setMaxListeners: jest.fn(),
+        on: jest.fn((_event: string, handler: typeof onConnection) => {
+          onConnection = handler;
+        }),
+      } as never;
+      instance.onModuleInit();
+      return (socket: unknown) => onConnection(socket as Socket);
+    };
+
+    const makeSocket = () => {
+      const handlers = new Map<string, (...args: unknown[]) => void>();
+      return {
+        handlers,
+        id: 'socket-1',
+        data: {},
+        disconnected: false,
+        rooms: new Set<string>(),
+        handshake: { auth: { accessToken: 'secret-token' }, headers: {} },
+        join: jest.fn().mockResolvedValue(undefined),
+        leave: jest.fn().mockResolvedValue(undefined),
+        disconnect: jest.fn(),
+        on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+          handlers.set(event, handler);
+        }),
+      };
+    };
+
+    it('logs why an accepted socket disconnected', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const connect = startGateway(
+        jest.fn().mockResolvedValue({ id: 'user-1', authVersion: 1 }),
+      );
+      const socket = makeSocket();
+
+      await connect(socket);
+      socket.handlers.get('disconnect')?.('transport close');
+
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('reason: transport close'),
+      );
+    });
+
+    it.each([
+      [
+        'a refused token',
+        jest.fn().mockResolvedValue(null),
+        'invalid_identity',
+      ],
+      [
+        'an unexpected lookup failure',
+        jest
+          .fn()
+          .mockRejectedValue(
+            Object.assign(
+              new Error(
+                'query for private-user-id at postgresql://admin:hunter2@db',
+              ),
+              { code: 'P1001' },
+            ),
+          ),
+        'unexpected_error (P1001)',
+      ],
+    ])(
+      'logs only a safe category for %s and disconnects the socket',
+      async (_label, verifyToken, category) => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+        const socket = makeSocket();
+
+        await startGateway(verifyToken)(socket);
+
+        expect(warn.mock.calls).toEqual([
+          [`Socket auth/setup failed: socket-1 - ${category}`],
+        ]);
+        expect(socket.disconnect).toHaveBeenCalledWith(true);
+      },
+    );
+
+    it('keeps sensitive details of a room setup failure out of the log', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const socket = makeSocket();
+      socket.join.mockRejectedValue(
+        new Error('adapter redis://:hunter2@cache for private-user-id'),
+      );
+
+      await startGateway(
+        jest.fn().mockResolvedValue({ id: 'user-1', authVersion: 1 }),
+      )(socket);
+
+      expect(warn.mock.calls).toEqual([
+        ['Socket auth/setup failed: socket-1 - unexpected_error'],
+      ]);
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+    });
   });
 });

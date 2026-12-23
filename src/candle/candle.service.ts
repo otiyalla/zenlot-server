@@ -1,13 +1,15 @@
+import { IngestionBudget } from './ingestion/ingestion-budget';
 import {
   BadRequestException,
   Inject,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import axios from 'axios';
-import { Prisma } from '../../prisma/generated/prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { Prisma, PrismaClient } from '../../prisma/generated/prisma/client';
+import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
 import {
   Candle,
   CANDLE_PROVIDERS,
@@ -17,8 +19,19 @@ import {
 } from './interface/candle.interface';
 import { normalizePair } from './util/symbol.util';
 import { timeframeSpec } from './util/timeframe.util';
-import { detectGaps, isForexWeekend } from './util/gap-detection.util';
+import {
+  detectGaps,
+  isRegularlyClosed,
+  isTradingSlot,
+} from './util/gap-detection.util';
 import { ProviderBudget } from './util/provider-budget';
+import {
+  ACTIVE_TTL_MS,
+  ActiveSeries,
+  RefreshState,
+} from './ingestion/active-series';
+import { isBackgroundIngestionEnabled } from './ingestion/ingestion.config';
+import { BAR_CLOSE_GRACE_MS } from './ingestion/schedule';
 
 export interface CandleDto {
   /** UNIX timestamp in seconds (UTC) — the shape lightweight-charts expects. */
@@ -54,6 +67,12 @@ interface FetchResult {
   source: CandleSource;
 }
 
+/**
+ * Outcome of a background refresh. `deferred` means the call allowance ran out
+ * before any provider was asked, so it is not a failed attempt.
+ */
+export type RefreshResult = 'refreshed' | 'failed' | 'deferred';
+
 interface GapFill {
   /** Set when bars were fetched and stored. */
   source?: CandleSource;
@@ -68,19 +87,8 @@ const MAX_BAR_COUNT = 300;
 const LIVE_WINDOW_TOLERANCE_MS = 30_000;
 const NEW_BAR_GRACE_MS = 5 * 60_000;
 const MIN_HISTORY_COVERAGE = 0.75;
-const METALS = /^(XAU|XAG)/;
-const NEW_YORK_CLOCK = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  hour: 'numeric',
-  hourCycle: 'h23',
-});
-
-function isRegularlyClosed(pair: string, time: number): boolean {
-  return (
-    isForexWeekend(time) ||
-    (METALS.test(pair) && NEW_YORK_CLOCK.format(time) === '17')
-  );
-}
+/** With background ingestion, older data than this is reported as delayed. */
+const MAX_INGEST_AGE_MS = 10 * 60_000;
 
 const RECOVERY_PROBE_MS = 15 * 60_000;
 const RECOVERY_CACHE_SIZE = 2_000;
@@ -136,11 +144,18 @@ export class CandleService {
     { nextAt: number; successes: number }
   >();
 
+  /** Allowance outcomes of the refresh in progress; the job runs one at a time. */
+  private allowance = { granted: 0, denied: 0 };
+
   constructor(
-    private readonly prisma: PrismaService,
+    // Charts read and write hundreds of bars at a time, so they skip Accelerate
+    // whenever BACKGROUND_DATABASE_URL is set.
+    @Inject(BACKGROUND_PRISMA) private readonly prisma: PrismaClient,
     @Inject(CANDLE_PROVIDERS)
     private readonly providers: CandleProvider[],
     private readonly budget: ProviderBudget = new ProviderBudget(),
+    @Optional() private readonly series?: ActiveSeries,
+    @Optional() private readonly ingestionBudget?: IngestionBudget,
   ) {}
 
   /**
@@ -175,21 +190,288 @@ export class CandleService {
       );
     }
 
-    // Serialize source selection and backfill for this market within a server
-    // process; different pairs/timeframes still run concurrently.
-    const key = `${pair}:${params.timeframe}`;
     // Key on what the caller asked for, not the resolved window: default
     // windows move every millisecond but must share one in-flight refresh.
-    const rangeKey = `${key}:${params.from ?? 'default'}:${params.to ?? 'default'}`;
+    const rangeKey = `${pair}:${params.timeframe}:${params.from ?? 'default'}:${params.to ?? 'default'}`;
+    const load = () =>
+      this.enqueue(pair, params.timeframe, rangeKey, from, to, now);
+    return this.ingestionSeries()
+      ? this.readIngested(pair, params.timeframe, from, to, now, load)
+      : load();
+  }
+
+  /**
+   * Fetch and store the newest bars of a series; used by the ingestion job.
+   */
+  async refreshSeries(
+    symbol: string,
+    timeframe: Timeframe,
+  ): Promise<RefreshResult> {
+    this.allowance = { granted: 0, denied: 0 };
+    if (await this.fetchNewest(symbol, timeframe)) return 'refreshed';
+    return this.allowanceSpent() ? 'deferred' : 'failed';
+  }
+
+  /** Whether this refresh was stopped by our own limit, not by a provider. */
+  private allowanceSpent(): boolean {
+    return this.allowance.denied > 0 && this.allowance.granted === 0;
+  }
+
+  /** Returns false when the data could not be brought up to date. */
+  private async fetchNewest(
+    symbol: string,
+    timeframe: Timeframe,
+  ): Promise<boolean> {
+    const pair = normalizePair(symbol);
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const now = Date.now();
+    const oldest = now - DEFAULT_BAR_COUNT * barMs;
+    try {
+      // Fetch from the last stored bar, or the whole window for a new series.
+      const source = await this.selectSource(pair, timeframe);
+      const last = (
+        await this.readRange(pair, timeframe, oldest, now, source)
+      ).at(-1);
+      const from = last
+        ? Math.max(oldest, Math.min(last.ts - barMs, now - 3 * barMs))
+        : oldest;
+      if (
+        this.ingestionBudget &&
+        (process.env.CANDLE_FAILOVER_ENABLED !== 'true' ||
+          isRegularlyClosed(pair, now))
+      ) {
+        // Background refresh must actually ask for the most recent bars.
+        // Normal chart gap detection can find nothing to fetch in a warm or
+        // closed window, but that doesn't settle the previous forming bar.
+        const result = await this.fetchFromProviders(
+          pair,
+          timeframe,
+          from,
+          now,
+          source,
+        );
+        if (!result) return false;
+        await this.saveCandles(pair, timeframe, result.candles, result.source);
+        // An answer without the latest closed bar still needs a retry. The
+        // weekend close ends a session's last bar early, however long it is.
+        const newest = result.candles[result.candles.length - 1];
+        const settled = now - BAR_CLOSE_GRACE_MS;
+        return !this.hasTradingSlot(
+          pair,
+          newest.ts + barMs,
+          isRegularlyClosed(pair, settled) ? settled : settled - barMs,
+          barMs,
+          settled,
+        );
+      }
+      const series = await this.enqueue(
+        pair,
+        timeframe,
+        `${pair}:${timeframe}:refresh`,
+        from,
+        now,
+        now,
+      );
+      return series.stale !== true;
+    } catch (error) {
+      this.logger.error(
+        `Candle ingestion failed for ${pair} ${timeframe}: ${(error as Error).message}`,
+      );
+      Sentry.captureException(error, {
+        extra: { context: 'CandleService.refreshSeries', pair, timeframe },
+      });
+      return false;
+    }
+  }
+
+  /** Whether any bar was ever stored, which a made-up pair never has. */
+  async hasStoredBars(symbol: string, timeframe: Timeframe): Promise<boolean> {
+    try {
+      const source = await this.selectSource(normalizePair(symbol), timeframe);
+      return source !== undefined;
+    } catch (error) {
+      this.logger.warn(
+        `Could not check stored bars for ${symbol} ${timeframe}: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  /** The registry, when chart reads are served by background ingestion. */
+  private ingestionSeries(): ActiveSeries | undefined {
+    return isBackgroundIngestionEnabled() ? this.series : undefined;
+  }
+
+  /**
+   * Read path with background ingestion: serve stored bars and leave the newest
+   * ones to the job. `fetch` still runs for history that was never stored.
+   */
+  private async readIngested(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    now: number,
+    fetch: () => Promise<CandleSeries>,
+  ): Promise<CandleSeries> {
+    const registry = this.series as ActiveSeries;
+    const key = { pair, timeframe };
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const live = to >= now - barMs;
+    const state = live ? await registry.state(key) : undefined;
+    const source = await this.selectSource(pair, timeframe);
+    const existing = await this.readRange(pair, timeframe, from, to, source);
+    const missingHistory =
+      !existing.length ||
+      // A series the job isn't refreshing yet has no recent bars to rely on.
+      (live && (!state || now - state.at > ACTIVE_TTL_MS)) ||
+      detectGaps(existing, from, to, barMs, now).some(
+        (gap) =>
+          (gap.reason === 'head' &&
+            this.hasTradingSlot(pair, gap.from, gap.to, barMs)) ||
+          (!live && gap.reason === 'tail'),
+      );
+    if (missingHistory) {
+      const fetched = await fetch();
+      // A pair no provider has bars for must not become a background series.
+      if (live && fetched.candles.length) {
+        // Register only once fetched, or a sweep would see a never-refreshed
+        // series and download the same window alongside this request.
+        // With bars already stored, the request may only have added history, so
+        // whether the newest ones are due stays the job's call.
+        if (!existing.length) {
+          await registry.markRefreshed(key, fetched.stale !== true);
+        }
+        await registry.touch(key, now);
+      }
+      return fetched;
+    }
+    if (live) void registry.touch(key, now);
+
+    let bars = existing;
+    let repairFailed = false;
+    if (source) {
+      try {
+        bars = await this.repairInteriorGaps(
+          pair,
+          timeframe,
+          from,
+          to,
+          now,
+          source,
+          existing,
+        );
+      } catch (error) {
+        // The stored bars are still good to show.
+        repairFailed = true;
+        this.logger.error(
+          `Candle gap repair failed for ${pair} ${timeframe}: ${(error as Error).message}`,
+        );
+        Sentry.captureException(error, {
+          extra: { context: 'CandleService.readIngested', pair, timeframe },
+        });
+      }
+    }
+    return this.toSeries(
+      pair,
+      timeframe,
+      bars,
+      source,
+      repairFailed ||
+        (live ? this.isDelayed(pair, timeframe, bars, state, now) : undefined),
+    );
+  }
+
+  /** Stored bars for a live push; never calls a provider. */
+  private async readLive(
+    pair: string,
+    timeframe: Timeframe,
+  ): Promise<CandleSeries> {
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const now = Date.now();
+    const source = await this.selectSource(pair, timeframe);
+    let bars = await this.readRange(
+      pair,
+      timeframe,
+      now - DEFAULT_BAR_COUNT * barMs,
+      now,
+      source,
+    );
+    if (!bars.length && source) {
+      // Subscribers still need the last known bar to be told it is delayed.
+      const last = await this.lastStoredBar(pair, timeframe, source, now);
+      if (last) bars = [last];
+    }
+    const state = await this.series?.state({ pair, timeframe });
+    return this.toSeries(
+      pair,
+      timeframe,
+      bars.slice(-3),
+      source,
+      this.isDelayed(pair, timeframe, bars, state, now),
+    );
+  }
+
+  private isDelayed(
+    pair: string,
+    timeframe: Timeframe,
+    bars: Candle[],
+    state: RefreshState | undefined,
+    now: number,
+  ): boolean {
+    const barMs = timeframeSpec(timeframe).durationMs;
+    const last = bars.at(-1);
+    if (!last || !state?.ok) return true;
+    const expected = now - NEW_BAR_GRACE_MS;
+    if (this.hasTradingSlot(pair, last.ts + barMs, expected, barMs, expected)) {
+      return true;
+    }
+    const closed =
+      isRegularlyClosed(pair, now) && isRegularlyClosed(pair, state.at);
+    return !closed && now - state.at > MAX_INGEST_AGE_MS;
+  }
+
+  /**
+   * Whether any bar starting in [from, to) falls in trading hours. `until`
+   * leaves out trading after it, such as a Sunday reopening still to come.
+   */
+  private hasTradingSlot(
+    pair: string,
+    from: number,
+    to: number,
+    barMs: number,
+    until = Infinity,
+  ): boolean {
+    for (let start = from; start < to; start += barMs) {
+      if (isTradingSlot(pair, start, Math.min(barMs, until - start))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Read-through load, serialized per market within a server process so source
+   * selection and backfill don't race; other markets still run concurrently.
+   */
+  private async enqueue(
+    pair: string,
+    timeframe: Timeframe,
+    rangeKey: string,
+    from: number,
+    to: number,
+    now: number,
+  ): Promise<CandleSeries> {
+    const key = `${pair}:${timeframe}`;
     const inflight = this.seriesInflight.get(rangeKey);
     if (inflight) return inflight;
     const previous = this.seriesQueue.get(key);
     const request = (async () => {
       await previous?.catch(() => undefined);
       try {
-        return await this.loadSeries(pair, params.timeframe, from, to, now);
+        return await this.loadSeries(pair, timeframe, from, to, now);
       } catch (error) {
-        return this.loadStoredSeries(pair, params.timeframe, from, to, error);
+        return this.loadStoredSeries(pair, timeframe, from, to, error);
       }
     })();
     this.seriesQueue.set(key, request);
@@ -386,8 +668,7 @@ export class CandleService {
         (bar) => bar.ts >= now - duration - NEW_BAR_GRACE_MS && bar.ts <= now,
       );
     const tradesDuring = (start: number) =>
-      !isRegularlyClosed(pair, start) ||
-      !isRegularlyClosed(pair, start + duration - 1);
+      isTradingSlot(pair, start, duration);
     const complete = (bars: Candle[]) => {
       if (!isFresh(bars)) return false;
       const scheduled: number[] = [];
@@ -453,6 +734,9 @@ export class CandleService {
       return readFreshSeries(recovered ?? result.source);
     }
     for (const provider of candidates) {
+      // Our own limit says nothing about the provider's health: keep the feed
+      // and let the next sweep ask again.
+      if (this.allowanceSpent()) break;
       if (provider.source === active?.source) continue;
       const backup = await this.fetchFromProviders(
         pair,
@@ -469,32 +753,34 @@ export class CandleService {
     // A live socket still needs to tell an open chart that data is delayed even
     // after its most recent cached bar ages out of the short poll window.
     if (!cached.length && source && to - from <= 3 * duration) {
-      const args = {
-        where: { pair, timeframe, source, ts: { lte: new Date(to) } },
-        orderBy: { ts: 'desc' as const },
-      };
-      const [legacy, isolated] = await Promise.all([
-        this.prisma.candle.findFirst(args),
-        this.prisma.candleProviderBar.findFirst(args),
-      ]);
-      const last =
-        isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
-      if (
-        last &&
-        hasValidPrices({
-          ...last,
-          ts: +last.ts,
-          volume: last.volume ?? undefined,
-        })
-      ) {
-        cached.push({
-          ...last,
-          ts: +last.ts,
-          volume: last.volume ?? undefined,
-        });
-      }
+      const last = await this.lastStoredBar(pair, timeframe, source, to);
+      if (last) cached.push(last);
     }
     return this.toSeries(pair, timeframe, cached, source, true);
+  }
+
+  /** The newest stored bar up to `to`, however old. */
+  private async lastStoredBar(
+    pair: string,
+    timeframe: Timeframe,
+    source: CandleSource,
+    to: number,
+  ): Promise<Candle | undefined> {
+    const args = {
+      where: { pair, timeframe, source, ts: { lte: new Date(to) } },
+      orderBy: { ts: 'desc' as const },
+    };
+    const [legacy, isolated] = await Promise.all([
+      this.prisma.candle.findFirst(args),
+      process.env.CANDLE_FAILOVER_ENABLED === 'true'
+        ? this.prisma.candleProviderBar.findFirst(args)
+        : null,
+    ]);
+    const row =
+      isolated && (!legacy || isolated.ts >= legacy.ts) ? isolated : legacy;
+    if (!row) return undefined;
+    const bar = { ...row, ts: +row.ts, volume: row.volume ?? undefined };
+    return hasValidPrices(bar) ? bar : undefined;
   }
 
   private async tryRecovery(
@@ -514,6 +800,7 @@ export class CandleService {
       const oldest = this.recovery.keys().next();
       if (!oldest.done) this.recovery.delete(oldest.value);
     }
+    const denied = this.allowance.denied;
     const probe = await this.fetchFromProviders(
       pair,
       timeframe,
@@ -521,6 +808,8 @@ export class CandleService {
       now,
       primary,
     );
+    // Never asked, so it neither passed nor failed the probe.
+    if (this.allowance.denied > denied) return;
     const successes =
       probe && complete(probe.candles) ? (state?.successes ?? 0) + 1 : 0;
     this.recovery.set(key, { nextAt: now + RECOVERY_PROBE_MS, successes });
@@ -594,12 +883,15 @@ export class CandleService {
     // need the same in-progress snapshot. Never cache settled live results.
     const spec = timeframeSpec(timeframe);
     const now = Date.now();
-    const request = this.getCandles({
-      symbol: pair,
-      timeframe,
-      from: now - 3 * spec.durationMs,
-      to: now,
-    })
+    const snapshot = this.ingestionSeries()
+      ? this.readLive(pair, timeframe)
+      : this.getCandles({
+          symbol: pair,
+          timeframe,
+          from: now - 3 * spec.durationMs,
+          to: now,
+        });
+    const request = snapshot
       .then(({ candles: bars, source, stale }) => {
         const bar = bars[bars.length - 1];
         return bar
@@ -710,6 +1002,14 @@ export class CandleService {
       if (source && provider.source !== source) continue;
       if (!provider.isConfigured() || !this.budget.canUse(provider.source)) {
         continue;
+      }
+      if (this.ingestionBudget) {
+        if (!(await this.ingestionBudget.reserve(provider.source))) {
+          this.allowance.denied++;
+          if (this.allowanceSpent()) return null;
+          continue;
+        }
+        this.allowance.granted++;
       }
       try {
         const candles = (await provider.fetchCandles(pair, timeframe, from, to))
