@@ -51,6 +51,16 @@ describe('isDue', () => {
     expect(isDue(series, settled, true, close + 10 * MINUTE)).toBe(false);
   });
 
+  it('refreshes long bars at the weekend close, not their full length', () => {
+    const h4 = { pair: 'USDCAD', timeframe: 'H4' as const };
+    const last = ok(Date.UTC(2026, 11, 11, 20, 2));
+    const close = Date.UTC(2026, 11, 11, 22);
+    expect(isDue(h4, last, false, close + 30_000)).toBe(false);
+    expect(isDue(h4, last, false, close + 2 * MINUTE)).toBe(true);
+    const settled = ok(close + 2 * MINUTE);
+    expect(isDue(h4, settled, false, close + 3 * HOUR)).toBe(false);
+  });
+
   it('refreshes once after the weekend close, then waits for reopening', () => {
     const fridayOpen = Date.UTC(2026, 11, 11, 21, 30);
     const saturday = Date.UTC(2026, 11, 12, 12);

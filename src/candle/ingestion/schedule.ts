@@ -25,6 +25,8 @@ export function isDue(
   ) {
     return false;
   }
+  // The weekend close cuts the last H4 and D1 bars short of their boundary.
+  if (isRegularlyClosed(series.pair, now - BAR_CLOSE_GRACE_MS)) return true;
   if (watched && now - state.at >= WATCHED_REFRESH_MS) return true;
   const barMs = timeframeSpec(series.timeframe).durationMs;
   const lastClose =
