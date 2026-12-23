@@ -10,7 +10,7 @@ describe('UserGateway', () => {
   let gateway: UserGateway;
   let jwtService: { verifyAsync: jest.Mock };
   let prisma: { user: { findUnique: jest.Mock } };
-  let socketSessions: { register: jest.Mock };
+  let socketSessions: { register: jest.Mock; release: jest.Mock };
   let middleware: (socket: Socket, next: (error?: Error) => void) => void;
 
   const registerMiddleware = () => {
@@ -37,6 +37,9 @@ describe('UserGateway', () => {
         headers: handshake.headers ?? {},
       },
       id: 'socket-1',
+      // Socket.IO reports this until every namespace middleware has passed.
+      disconnected: true,
+      conn: { readyState: 'open' },
       join: jest.fn().mockResolvedValue(undefined),
       once: jest.fn(),
       disconnect: jest.fn(),
@@ -56,7 +59,10 @@ describe('UserGateway', () => {
         findUnique: jest.fn().mockResolvedValue({ authVersion: 3 }),
       },
     };
-    socketSessions = { register: jest.fn().mockReturnValue(true) };
+    socketSessions = {
+      register: jest.fn().mockReturnValue(true),
+      release: jest.fn(),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UserGateway,
@@ -259,6 +265,11 @@ describe('UserGateway', () => {
       3,
       '/user',
     );
+    expect(socketSessions.release).toHaveBeenCalledWith(
+      socket,
+      'verified-user',
+      '/user',
+    );
     expect(socket.disconnect).toHaveBeenCalledWith(true);
   });
 
@@ -274,7 +285,8 @@ describe('UserGateway', () => {
     });
     const socket = {
       data: {} as Record<string, unknown>,
-      disconnected: false,
+      disconnected: true,
+      conn: { readyState: 'open' },
       handshake: {
         auth: { accessToken: 'valid-token' },
         headers: {},

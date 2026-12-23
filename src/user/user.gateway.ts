@@ -136,11 +136,16 @@ export class UserGateway implements OnGatewayInit {
     try {
       const userRoom = this.getUserRoom(userId);
       await socket.join(userRoom);
-      if (socket.disconnected || isSocketSessionRevoked(socket)) {
+      // This runs in namespace middleware, where Socket.IO still reports every
+      // socket as `disconnected`, so check the underlying transport instead.
+      if (socket.conn.readyState !== 'open' || isSocketSessionRevoked(socket)) {
         await socket.leave(userRoom);
         throw new Error('Socket disconnected during room join');
       }
     } catch (error) {
+      // A socket refused in middleware never emits `disconnect`, which is what
+      // normally removes it from the registry.
+      this.socketSessions.release(socket, userId, '/user');
       socket.disconnect(true);
       throw error;
     }
