@@ -66,6 +66,12 @@ interface FetchResult {
   source: CandleSource;
 }
 
+/**
+ * Outcome of a background refresh. `deferred` means the call allowance ran out
+ * before any provider was asked, so it is not a failed attempt.
+ */
+export type RefreshResult = 'refreshed' | 'failed' | 'deferred';
+
 interface GapFill {
   /** Set when bars were fetched and stored. */
   source?: CandleSource;
@@ -137,6 +143,9 @@ export class CandleService {
     { nextAt: number; successes: number }
   >();
 
+  /** Allowance outcomes of the refresh in progress; the job runs one at a time. */
+  private allowance = { granted: 0, denied: 0 };
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(CANDLE_PROVIDERS)
@@ -190,9 +199,22 @@ export class CandleService {
 
   /**
    * Fetch and store the newest bars of a series; used by the ingestion job.
-   * Returns false when the data could not be brought up to date.
    */
-  async refreshSeries(symbol: string, timeframe: Timeframe): Promise<boolean> {
+  async refreshSeries(
+    symbol: string,
+    timeframe: Timeframe,
+  ): Promise<RefreshResult> {
+    this.allowance = { granted: 0, denied: 0 };
+    if (await this.fetchNewest(symbol, timeframe)) return 'refreshed';
+    const { granted, denied } = this.allowance;
+    return denied > 0 && granted === 0 ? 'deferred' : 'failed';
+  }
+
+  /** Returns false when the data could not be brought up to date. */
+  private async fetchNewest(
+    symbol: string,
+    timeframe: Timeframe,
+  ): Promise<boolean> {
     const pair = normalizePair(symbol);
     const barMs = timeframeSpec(timeframe).durationMs;
     const now = Date.now();
@@ -914,11 +936,12 @@ export class CandleService {
       if (!provider.isConfigured() || !this.budget.canUse(provider.source)) {
         continue;
       }
-      if (
-        this.ingestionBudget &&
-        !(await this.ingestionBudget.reserve(provider.source))
-      ) {
-        continue;
+      if (this.ingestionBudget) {
+        if (!(await this.ingestionBudget.reserve(provider.source))) {
+          this.allowance.denied++;
+          continue;
+        }
+        this.allowance.granted++;
       }
       try {
         const candles = (await provider.fetchCandles(pair, timeframe, from, to))

@@ -90,8 +90,10 @@ export class CandleIngestionProcessor
 
     for (const item of due) {
       const { pair, timeframe } = item.series;
-      const ok = await this.ingestor.refreshSeries(pair, timeframe);
-      await this.series.markRefreshed(item.series, ok);
+      const result = await this.ingestor.refreshSeries(pair, timeframe);
+      // No provider was asked: keep the old state so the next sweep retries.
+      if (result === 'deferred') continue;
+      await this.series.markRefreshed(item.series, result === 'refreshed');
       if (item.watched) this.live.publish(pair, timeframe);
     }
   }

@@ -1,6 +1,6 @@
 import { Queue } from 'bullmq';
 import { CandleLiveService } from '../candle-live.service';
-import { CandleService } from '../candle.service';
+import { CandleService, RefreshResult } from '../candle.service';
 import { ActiveSeries, RefreshState, Series } from './active-series';
 import { CandleIngestionProcessor } from './candle-ingestion.processor';
 
@@ -20,9 +20,9 @@ function fixture(
     upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
     removeJobScheduler: jest.fn().mockResolvedValue(true),
   };
-  const refreshSeries = jest.fn((_pair: string) => {
-    return Promise.resolve(true);
-  });
+  const refreshSeries = jest.fn(
+    (_pair: string): Promise<RefreshResult> => Promise.resolve('refreshed'),
+  );
   const series = {
     list: jest.fn().mockResolvedValue(active),
     watched: jest.fn().mockResolvedValue([]),
@@ -91,6 +91,21 @@ describe('CandleIngestionProcessor', () => {
     await processor.process();
 
     expect(refreshSeries).not.toHaveBeenCalled();
+  });
+
+  it('leaves a budget-deferred series due, but records a failed one', async () => {
+    const { processor, refreshSeries, series } = fixture([
+      s('EURUSD'),
+      s('GBPUSD'),
+    ]);
+    refreshSeries
+      .mockResolvedValueOnce('deferred')
+      .mockResolvedValueOnce('failed');
+
+    await processor.process();
+
+    expect(series.markRefreshed).toHaveBeenCalledTimes(1);
+    expect(series.markRefreshed).toHaveBeenCalledWith(s('GBPUSD'), false);
   });
 
   it('schedules a sweep every minute when enabled', async () => {

@@ -164,7 +164,9 @@ describe('reads with background ingestion', () => {
       fresh,
     );
 
-    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(true);
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+      'refreshed',
+    );
 
     expect(fetchCandles).toHaveBeenCalledTimes(1);
     expect(fetchCandles.mock.calls[0][2]).toBeGreaterThanOrEqual(
@@ -186,7 +188,7 @@ describe('reads with background ingestion', () => {
       { ...provider, source: 'twelvedata', fetchCandles: fallback },
     ]);
 
-    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe('failed');
 
     expect(reserve).toHaveBeenNthCalledWith(1, 'massive');
     expect(reserve).toHaveBeenNthCalledWith(2, 'twelvedata');
@@ -207,18 +209,51 @@ describe('reads with background ingestion', () => {
       .mockResolvedValue(true);
     const service = makeIngestor(reserve, [provider]);
 
-    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+      'deferred',
+    );
     expect(fetchCandles).not.toHaveBeenCalled();
 
-    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(true);
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+      'refreshed',
+    );
     expect(fetchCandles).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers when failover is on and every reservation is denied', async () => {
+    process.env.CANDLE_FAILOVER_ENABLED = 'true';
+    try {
+      const { db, provider, fetchCandles, makeIngestor } = fixture(
+        bars(thisBar),
+        undefined,
+      );
+      Object.assign(db, {
+        candleFeed: {
+          findUnique: jest.fn().mockResolvedValue({ source: 'massive' }),
+        },
+        candleProviderBar: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+      });
+      const service = makeIngestor(jest.fn().mockResolvedValue(false), [
+        provider,
+      ]);
+
+      await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(
+        'deferred',
+      );
+      expect(fetchCandles).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.CANDLE_FAILOVER_ENABLED;
+    }
   });
 
   it('reports a refresh the provider could not serve', async () => {
     const { service, fetchCandles } = fixture(bars(thisBar - 2 * HOUR), fresh);
     fetchCandles.mockRejectedValue(new Error('429'));
 
-    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe(false);
+    await expect(service.refreshSeries('USDCAD', 'H1')).resolves.toBe('failed');
   });
 
   it('does not force a sweep for a series still being fetched', async () => {
