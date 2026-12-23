@@ -20,26 +20,43 @@ export function isOffGrid(ts: number, barMs: number): boolean {
 }
 
 /**
- * Leave out off-grid bars that overlap another bar: one on the grid always
- * wins, then the newer one. An off-grid bar nothing overlaps is kept, since it
- * is the only data for its time. `bars` must be ascending by `ts`.
+ * Leave out off-grid bars that overlap another bar. Each slot of the grid keeps
+ * its bar on the grid, or else its newest one, and an off-grid bar gives way to
+ * the one kept in the next slot. One that nothing overlaps stays, since it is
+ * the only data for its time. A bar's fate depends only on its own slot and the
+ * next, so every window that holds both gives the same answer. `bars` must be
+ * ascending by `ts`.
  */
 export function dropOverlappingBars(bars: Candle[], barMs: number): Candle[] {
-  const onGrid = new Set(
-    bars.filter((bar) => !isOffGrid(bar.ts, barMs)).map((bar) => bar.ts),
-  );
-  if (onGrid.size === bars.length) return bars;
+  if (!bars.some((bar) => isOffGrid(bar.ts, barMs))) return bars;
 
-  const kept: Candle[] = [];
-  let next = Infinity;
-  for (const bar of [...bars].reverse()) {
-    if (isOffGrid(bar.ts, barMs)) {
-      const slot = Math.floor(bar.ts / barMs) * barMs;
-      if (onGrid.has(slot) || onGrid.has(slot + barMs)) continue;
-      if (bar.ts + barMs > next) continue;
-    }
-    kept.push(bar);
-    next = bar.ts;
+  const slots = new Map<number, Candle>();
+  for (const bar of bars) {
+    const slot = Math.floor(bar.ts / barMs) * barMs;
+    const current = slots.get(slot);
+    if (!current || isOffGrid(current.ts, barMs)) slots.set(slot, bar);
   }
-  return kept.reverse();
+  return [...slots]
+    .filter(([slot, bar]) => {
+      const next = slots.get(slot + barMs);
+      return !next || next.ts >= bar.ts + barMs;
+    })
+    .map(([, bar]) => bar);
+}
+
+/** Whether bars outside [from, to] could change which of `bars` are kept. */
+export function needsNeighbours(
+  bars: Candle[],
+  from: number,
+  to: number,
+  barMs: number,
+): boolean {
+  const starts = new Set(bars.map((bar) => bar.ts));
+  return bars.some((bar) => {
+    if (!isOffGrid(bar.ts, barMs)) return false;
+    const slot = Math.floor(bar.ts / barMs) * barMs;
+    // A bar on the grid settles it, whatever else is stored.
+    if (starts.has(slot) || starts.has(slot + barMs)) return false;
+    return slot < from || slot + 2 * barMs > to;
+  });
 }

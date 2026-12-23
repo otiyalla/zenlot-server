@@ -28,6 +28,7 @@ import {
   dropOverlappingBars,
   isOffGrid,
   mayBeOffGrid,
+  needsNeighbours,
 } from './util/bar-grid.util';
 import { ProviderBudget } from './util/provider-budget';
 import {
@@ -1099,22 +1100,17 @@ export class CandleService {
     if (!mayBeOffGrid(source, timeframe)) return stored;
 
     const barMs = timeframeSpec(timeframe).durationMs;
-    const bars = dropOverlappingBars(stored, barMs);
     // A bar just outside what was read can also replace an off-grid one, and a
     // client may already hold it from another page.
-    const needsNeighbours = newest
+    const widen = newest
       ? stored.some((bar) => isOffGrid(bar.ts, barMs))
-      : bars.some(
-          (bar) =>
-            isOffGrid(bar.ts, barMs) &&
-            (bar.ts - barMs < from || bar.ts + barMs > to),
-        );
-    if (!needsNeighbours) return bars;
+      : needsNeighbours(stored, from, to, barMs);
+    if (!widen) return dropOverlappingBars(stored, barMs);
     const wider = await this.readStored(
       pair,
       timeframe,
       from - barMs,
-      to + barMs,
+      to + 2 * barMs,
       source,
     );
     const inRange = dropOverlappingBars(wider, barMs).filter(

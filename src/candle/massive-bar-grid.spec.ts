@@ -196,6 +196,30 @@ describe('charts with stored Massive bars that are off the grid', () => {
     await expect(load(at(9), at(9, 29))).resolves.toEqual([at(9), at(9, 15)]);
   });
 
+  it.each([
+    ['a chain', [at(9, 7), at(9, 17), at(9, 27)]],
+    [
+      'two sets of starts',
+      [at(9, 7), at(9, 12), at(9, 22), at(9, 27), at(9, 37), at(9, 42)],
+    ],
+    ['later starts first', [at(9, 14), at(9, 16), at(9, 29), at(9, 31)]],
+  ])('shows the same old bars in every window for %s', async (_name, old) => {
+    const { load, request } = setup(old.map(row));
+    request.mockRejectedValue(new Error('provider down'));
+
+    const all = await load(at(8), at(11));
+    expect(all.length).toBeGreaterThan(0);
+    expect(noOverlaps(all, 15 * MINUTE)).toBe(true);
+    for (let from = at(8, 30); from < at(10); from += 5 * MINUTE) {
+      for (const length of [10, 30, 60]) {
+        const to = from + length * MINUTE;
+        await expect(load(from, to)).resolves.toEqual(
+          all.filter((ts) => ts >= from && ts <= to),
+        );
+      }
+    }
+  });
+
   it('sends live updates without overlaps', async () => {
     const { service } = setup(
       [at(13, 30), at(13, 45), at(13, 52), at(14)].map(row),
