@@ -87,7 +87,7 @@ export class FmpClient implements FxQuote {
 
     const quote = payload as FmpQuoteResponse;
     const price = this.toNumber(quote.price);
-    if (price === undefined) {
+    if (price === undefined || price <= 0) {
       throw providerResponseError('Price not found in FMP response', undefined);
     }
 
