@@ -21,6 +21,8 @@ const WATCHED_TTL_MS = 3 * 60_000;
 const STATE_KEY = 'zenlot:candle:refreshed';
 /** A series nobody asks for this long stops being ingested. */
 export const ACTIVE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Most series kept warm at once; the least recently used are dropped. */
+export const MAX_ACTIVE_SERIES = 200;
 /** Candle reads must not wait out a Redis outage. */
 const REDIS_TIMEOUT_MS = 500;
 
@@ -58,7 +60,11 @@ export class ActiveSeries {
     return this.safely('watched', [], async () => {
       const redis = await this.queue.client;
       await redis.zremrangebyscore(WATCHED_KEY, '-inf', now - WATCHED_TTL_MS);
-      const members = await redis.zrangebyscore(WATCHED_KEY, '-inf', '+inf');
+      const members = await redis.zrevrange(
+        WATCHED_KEY,
+        0,
+        MAX_ACTIVE_SERIES - 1,
+      );
       return members.flatMap((member) => {
         const [pair, timeframe] = member.split(':');
         return isTimeframe(timeframe) ? [{ pair, timeframe }] : [];
@@ -66,7 +72,7 @@ export class ActiveSeries {
     });
   }
 
-  /** Series requested within the TTL; older ones are dropped. */
+  /** Series requested within the TTL, up to the cap; the rest are dropped. */
   async list(now: number = Date.now()): Promise<Series[]> {
     return this.safely('list', [], async () => {
       const redis = await this.queue.client;
@@ -75,11 +81,16 @@ export class ActiveSeries {
         0,
         now - ACTIVE_TTL_MS,
       );
-      if (expired.length) {
-        await redis.zrem(ACTIVE_KEY, ...expired);
-        await redis.hdel(STATE_KEY, ...expired);
+      const newest = await redis.zrevrange(ACTIVE_KEY, 0, -1);
+      const dropped = [
+        ...new Set([...expired, ...newest.slice(MAX_ACTIVE_SERIES)]),
+      ];
+      if (dropped.length) {
+        await redis.zrem(ACTIVE_KEY, ...dropped);
+        await redis.hdel(STATE_KEY, ...dropped);
       }
-      const members = await redis.zrangebyscore(ACTIVE_KEY, '-inf', '+inf');
+      const gone = new Set(dropped);
+      const members = newest.filter((member) => !gone.has(member));
       return members.flatMap((member) => {
         const [pair, timeframe] = member.split(':');
         return isTimeframe(timeframe) ? [{ pair, timeframe }] : [];

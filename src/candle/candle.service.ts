@@ -267,6 +267,19 @@ export class CandleService {
     }
   }
 
+  /** Whether any bar was ever stored, which a made-up pair never has. */
+  async hasStoredBars(symbol: string, timeframe: Timeframe): Promise<boolean> {
+    try {
+      const source = await this.selectSource(normalizePair(symbol), timeframe);
+      return source !== undefined;
+    } catch (error) {
+      this.logger.warn(
+        `Could not check stored bars for ${symbol} ${timeframe}: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
   /** The registry, when chart reads are served by background ingestion. */
   private ingestionSeries(): ActiveSeries | undefined {
     return isBackgroundIngestionEnabled() ? this.series : undefined;
@@ -287,7 +300,7 @@ export class CandleService {
     const registry = this.series as ActiveSeries;
     const key = { pair, timeframe };
     const barMs = timeframeSpec(timeframe).durationMs;
-    const live = to >= now - 2 * barMs;
+    const live = to >= now - barMs;
     const state = live ? await registry.state(key) : undefined;
     const source = await this.selectSource(pair, timeframe);
     const existing = await this.readRange(pair, timeframe, from, to, source);
@@ -303,7 +316,8 @@ export class CandleService {
       );
     if (missingHistory) {
       const fetched = await fetch();
-      if (live) {
+      // A pair no provider has bars for must not become a background series.
+      if (live && fetched.candles.length) {
         // Register only once fetched, or a sweep would see a never-refreshed
         // series and download the same window alongside this request.
         await registry.markRefreshed(key, fetched.stale !== true);

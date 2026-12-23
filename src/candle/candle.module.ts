@@ -1,6 +1,7 @@
 import { IngestionBudget } from './ingestion/ingestion-budget';
-import { BullModule } from '@nestjs/bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { Queue } from 'bullmq';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
 import { BACKGROUND_PRISMA } from '../prisma/background-prisma';
 import { PrismaService } from '../prisma/prisma.service';
@@ -56,29 +57,30 @@ import { SocketSessionModule } from '../auth/socket-session.module';
           : [massive, twelveData, oanda],
     },
     CandleService,
-    IngestionBudget,
     {
       // The job's own instance, writing through the background connection and
-      // without a registry, so it always takes the read-through path.
+      // without a registry, so it always takes the read-through path. The call
+      // allowance is built here, not registered: Nest would otherwise inject it
+      // into the CandleService above and limit chart requests too.
       provide: CANDLE_INGESTOR,
       inject: [
         BACKGROUND_PRISMA,
         CANDLE_PROVIDERS,
         ProviderBudget,
-        IngestionBudget,
+        getQueueToken(CANDLE_INGEST_QUEUE),
       ],
       useFactory: (
         prisma: PrismaClient,
         providers: CandleProvider[],
         budget: ProviderBudget,
-        ingestionBudget: IngestionBudget,
+        queue: Queue,
       ) =>
         new CandleService(
           prisma as PrismaService,
           providers,
           budget,
           undefined,
-          ingestionBudget,
+          new IngestionBudget(queue),
         ),
     },
     ActiveSeries,

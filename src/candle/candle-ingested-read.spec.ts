@@ -140,12 +140,38 @@ describe('reads with background ingestion', () => {
     );
   });
 
+  it('does not register a pair no provider has bars for', async () => {
+    const { service, series, fetchCandles } = fixture([], undefined);
+    fetchCandles.mockResolvedValue([]);
+
+    const result = await service.getCandles({ ...query, symbol: 'ZZQQZZ' });
+
+    expect(result.candles).toHaveLength(0);
+    expect(series.touch).not.toHaveBeenCalled();
+    expect(series.markRefreshed).not.toHaveBeenCalled();
+  });
+
   it('fetches history older than anything stored', async () => {
     const { service, fetchCandles } = fixture(bars(thisBar, 20), fresh);
 
     await service.getCandles(query);
 
     expect(fetchCandles).toHaveBeenCalled();
+  });
+
+  it('fetches a missing bar at the end of a recent historical window', async () => {
+    const to = thisBar - HOUR;
+    const stored = bars(thisBar).filter((bar) => +bar.ts !== to);
+    const { service, fetchCandles } = fixture(stored, fresh);
+
+    const result = await service.getCandles({
+      ...query,
+      from: to - 20 * HOUR,
+      to,
+    });
+
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
+    expect(result.candles.at(-1)?.time).toBe(to / 1000);
   });
 
   it('never calls a provider for a live push', async () => {

@@ -1,5 +1,9 @@
 import { Queue } from 'bullmq';
-import { ActiveSeries, ACTIVE_TTL_MS } from './active-series';
+import {
+  ActiveSeries,
+  ACTIVE_TTL_MS,
+  MAX_ACTIVE_SERIES,
+} from './active-series';
 
 const now = Date.UTC(2026, 11, 9, 12);
 
@@ -19,6 +23,14 @@ function fakeRedis() {
           .map(([member]) => member),
       );
     }),
+    zrevrange: jest.fn((_key: string, start: number, stop: number) =>
+      Promise.resolve(
+        [...scores]
+          .sort(([, a], [, b]) => b - a)
+          .map(([member]) => member)
+          .slice(start, stop === -1 ? undefined : stop + 1),
+      ),
+    ),
     zrem: jest.fn((_key: string, ...members: string[]) =>
       Promise.resolve(members.forEach((m) => scores.delete(m))),
     ),
@@ -52,6 +64,21 @@ describe('ActiveSeries', () => {
       { pair: 'EURUSD', timeframe: 'H1' },
     ]);
     await expect(active.state(series)).resolves.toBeUndefined();
+  });
+
+  it('keeps only the most recently used series when over the cap', async () => {
+    const active = registry(Promise.resolve(fakeRedis()));
+    const oldest = { pair: 'P0', timeframe: 'H1' as const };
+    for (let i = 0; i <= MAX_ACTIVE_SERIES; i++) {
+      await active.touch({ ...oldest, pair: `P${i}` }, now + i);
+    }
+    await active.markRefreshed(oldest, true, now);
+
+    const listed = await active.list(now);
+
+    expect(listed).toHaveLength(MAX_ACTIVE_SERIES);
+    expect(listed).not.toContainEqual(oldest);
+    await expect(active.state(oldest)).resolves.toBeUndefined();
   });
 
   it('round-trips the refresh state', async () => {

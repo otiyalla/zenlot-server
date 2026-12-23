@@ -2,7 +2,10 @@ import { Queue } from 'bullmq';
 import { CandleLiveService } from '../candle-live.service';
 import { CandleService, RefreshResult } from '../candle.service';
 import { ActiveSeries, RefreshState, Series } from './active-series';
-import { CandleIngestionProcessor } from './candle-ingestion.processor';
+import {
+  CandleIngestionProcessor,
+  MAX_NEW_WATCHED,
+} from './candle-ingestion.processor';
 
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
@@ -23,6 +26,7 @@ function fixture(
   const refreshSeries = jest.fn(
     (_pair: string): Promise<RefreshResult> => Promise.resolve('refreshed'),
   );
+  const hasStoredBars = jest.fn((_pair: string) => Promise.resolve(true));
   const series = {
     list: jest.fn().mockResolvedValue(active),
     watched: jest.fn().mockResolvedValue([]),
@@ -33,11 +37,11 @@ function fixture(
   const live = { watched: () => watched, publish: jest.fn() };
   const processor = new CandleIngestionProcessor(
     queue as unknown as Queue,
-    { refreshSeries } as unknown as CandleService,
+    { refreshSeries, hasStoredBars } as unknown as CandleService,
     series as unknown as ActiveSeries,
     live as unknown as CandleLiveService,
   );
-  return { processor, queue, refreshSeries, series, live };
+  return { processor, queue, refreshSeries, hasStoredBars, series, live };
 }
 
 describe('CandleIngestionProcessor', () => {
@@ -81,6 +85,23 @@ describe('CandleIngestionProcessor', () => {
     ]);
     expect(live.publish).toHaveBeenCalledTimes(1);
     expect(live.publish).toHaveBeenCalledWith('USDCAD', 'H1');
+  });
+
+  it('ignores subscriptions to pairs without bars, looking up a bounded number', async () => {
+    const fake = Array.from({ length: MAX_NEW_WATCHED + 10 }, (_, i) =>
+      s(`FAKE${i}`),
+    );
+    const { processor, refreshSeries, hasStoredBars, series } = fixture(
+      [s('EURUSD')],
+      [...fake, s('EURUSD')],
+    );
+    hasStoredBars.mockResolvedValue(false);
+
+    await processor.process();
+
+    expect(hasStoredBars).toHaveBeenCalledTimes(MAX_NEW_WATCHED);
+    expect(refreshSeries.mock.calls.map(([pair]) => pair)).toEqual(['EURUSD']);
+    expect(series.touch).toHaveBeenCalledTimes(1);
   });
 
   it('skips series that are not due', async () => {
