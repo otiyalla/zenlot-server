@@ -8,6 +8,7 @@ import {
   FxMarketQuoteSnapshot,
   FxQuote,
 } from '../interface/quote.interface';
+import { calculatedRate } from '../calculated-rate';
 import { ProviderBudget } from '../../candle/util/provider-budget';
 
 const MARKET_FX_BASE_URL = 'https://api.twelvedata.com';
@@ -157,13 +158,33 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
   }
 
   async fxRate(symbols: Currencies | string): Promise<{ price: number }> {
-    const client = this.requireClient();
-    this.assertBudgetAvailable();
+    this.requireClient();
     const { base, quote } = this.parseSymbols(symbols);
     if (!base || !quote) {
       throw new Error('Both base and quote currencies are required');
     }
 
+    const calculated = calculatedRate(`${base}${quote}`);
+    if (!calculated) return this.fetchRate({ base, quote });
+
+    // One at a time, so a failed price doesn't spend a call on the next.
+    const prices: number[] = [];
+    for (const leg of calculated.legs) {
+      prices.push((await this.fetchRate(leg)).price);
+    }
+    const price = calculated.combine(prices);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error(`Could not calculate a price for ${base}/${quote}`);
+    }
+    return { price };
+  }
+
+  private async fetchRate({
+    base,
+    quote,
+  }: ParsedCurrencies): Promise<{ price: number }> {
+    const client = this.requireClient();
+    this.assertBudgetAvailable();
     const symbol = this.formatPairSymbol({ base, quote });
 
     try {

@@ -311,4 +311,59 @@ describe('TradeAutoCloseService', () => {
       getLastUpdateArg(prisma.trade.updateMany).data.closedExchangeRate,
     ).toBe(1.31);
   });
+
+  describe('calculated pairs', () => {
+    const gold: OpenTradeFixture = {
+      ...openTrade,
+      id: 'gold',
+      symbol: 'XAUJPY',
+      accountCurrency: 'JPY',
+      entry: 580000,
+      stopLoss: { value: 570000, pips: 10 },
+      takeProfit: { value: 590000, pips: 10 },
+    };
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('are priced on every other scan, unlike quoted pairs', async () => {
+      const { quoteService, service } = createSubject([gold, openTrade]);
+      const scanned: string[][] = [];
+      quoteService.fxRate.mockImplementation(({ base }: { base: string }) => {
+        scanned.at(-1)?.push(base);
+        return Promise.resolve({ price: base === 'XAU' ? 580000 : 1.1 });
+      });
+
+      for (let scan = 0; scan < 4; scan++) {
+        scanned.push([]);
+        await service.scanOpenTrades();
+        // Scans can start a little early.
+        jest.advanceTimersByTime(TRADE_SCAN_INTERVAL_MS - 1000);
+      }
+
+      expect(scanned).toEqual([
+        ['XAU', 'EUR'],
+        ['EUR'],
+        ['XAU', 'EUR'],
+        ['EUR'],
+      ]);
+    });
+
+    it('are retried on the next scan after a failure, and close at the stop', async () => {
+      const { prisma, quoteService, service } = createSubject([gold]);
+      quoteService.fxRate
+        .mockRejectedValueOnce(new Error('provider down'))
+        .mockResolvedValueOnce({ price: 569000 });
+
+      await service.scanOpenTrades();
+      expect(prisma.trade.updateMany).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(TRADE_SCAN_INTERVAL_MS);
+      await service.scanOpenTrades();
+
+      expect(getLastUpdateArg(prisma.trade.updateMany).data).toMatchObject({
+        closedPrice: 570000,
+        closedReason: 'stop_loss',
+      });
+    });
+  });
 });

@@ -3,6 +3,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
+import { calculatedRate } from '../quote/calculated-rate';
 import { QuoteGateway } from '../quote/quote.gateway';
 import { QuoteService } from '../quote/quote.service';
 import { DrawdownService } from '../risk/drawdown.service';
@@ -15,6 +16,12 @@ import { PostTradeGradingService } from '../evaluation/post-trade-grading.servic
 export const TRADE_AUTO_CLOSE_QUEUE = 'trade-auto-close';
 export const SCAN_OPEN_TRADES_JOB = 'scan-open-trades';
 export const TRADE_SCAN_INTERVAL_MS = 300000;
+/**
+ * Calculated pairs take up to two calls each, so they are priced on every other
+ * scan to stay within Twelve Data's daily limit. Half a scan of slack keeps a
+ * scan that starts slightly early from being skipped.
+ */
+const CALCULATED_PAIR_WAIT_MS = 1.5 * TRADE_SCAN_INTERVAL_MS;
 
 type Execution = 'buy' | 'sell';
 type CloseReason = 'take_profit' | 'stop_loss';
@@ -55,6 +62,8 @@ interface BreachFlags {
 @Injectable()
 export class TradeAutoCloseService implements OnModuleInit {
   private readonly logger = new Logger(TradeAutoCloseService.name);
+  /** When each calculated pair was last priced; a failed attempt isn't kept. */
+  private readonly calculatedPricedAt = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -96,6 +105,16 @@ export class TradeAutoCloseService implements OnModuleInit {
     }
 
     for (const [symbol, trades] of tradesBySymbol.entries()) {
+      const calculated = calculatedRate(symbol) !== undefined;
+      const pricedAt = this.calculatedPricedAt.get(symbol);
+      if (
+        calculated &&
+        pricedAt !== undefined &&
+        Date.now() - pricedAt < CALCULATED_PAIR_WAIT_MS
+      ) {
+        continue;
+      }
+
       let price: number;
       try {
         const result = await this.quoteService.fxRate({
@@ -106,6 +125,7 @@ export class TradeAutoCloseService implements OnModuleInit {
         if (!Number.isFinite(price)) {
           throw new Error(`Invalid price returned for ${symbol}`);
         }
+        if (calculated) this.calculatedPricedAt.set(symbol, Date.now());
       } catch (error) {
         this.logger.error(
           `Unable to evaluate open trades for ${symbol}`,

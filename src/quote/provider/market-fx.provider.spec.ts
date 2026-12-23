@@ -104,6 +104,58 @@ describe('MarketFxClient', () => {
     });
   });
 
+  describe('calculated rates', () => {
+    const answer = (prices: Record<string, string>) =>
+      mockRequest.mockImplementation(
+        ({ params }: { params: { symbol: string } }) =>
+          Promise.resolve({
+            data: prices[params.symbol]
+              ? { price: prices[params.symbol] }
+              : { status: 'error', code: 404 },
+          }),
+      );
+    const requested = () =>
+      (mockRequest.mock.calls as Array<[{ params: { symbol: string } }]>).map(
+        ([{ params }]) => params.symbol,
+      );
+
+    it('prices XAU/JPY from XAU/USD and USD/JPY', async () => {
+      answer({ 'XAU/USD': '3588.98898', 'USD/JPY': '161.65817' });
+
+      const { price } = await client.fxRate({ base: 'xau', quote: 'jpy' });
+
+      expect(price).toBeCloseTo(580189.39, 1);
+      expect(requested()).toEqual(['XAU/USD', 'USD/JPY']);
+      expect(providerBudget.recordSuccess).toHaveBeenCalledTimes(2);
+    });
+
+    it('prices CNH/USD by inverting USD/CNH', async () => {
+      answer({ 'USD/CNH': '6.71225' });
+
+      const { price } = await client.fxRate({ base: 'CNH', quote: 'USD' });
+
+      expect(price).toBeCloseTo(0.14898, 5);
+      expect(requested()).toEqual(['USD/CNH']);
+    });
+
+    it('fails without asking for the second price when the first fails', async () => {
+      answer({ 'USD/JPY': '161.65817' });
+
+      await expect(
+        client.fxRate({ base: 'XAU', quote: 'JPY' }),
+      ).rejects.toThrow('provider code 404');
+      expect(requested()).toEqual(['XAU/USD']);
+    });
+
+    it('rejects a zero price rather than dividing by it', async () => {
+      answer({ 'USD/CNH': '0' });
+
+      await expect(
+        client.fxRate({ base: 'CNH', quote: 'USD' }),
+      ).rejects.toThrow('Could not calculate a price for CNH/USD');
+    });
+  });
+
   describe('getMarketQuote', () => {
     it('requests /quote and maps snapshot fields', async () => {
       mockRequest.mockResolvedValue({
