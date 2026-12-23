@@ -332,6 +332,34 @@ describe('reads with background ingestion', () => {
     );
   });
 
+  it('does not expect the Sunday bar before the market reopens', async () => {
+    const sunday = Date.UTC(2026, 11, 13, 12);
+    const friday = Date.UTC(2026, 11, 11);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(sunday);
+    const { service, provider, fetchCandles, makeIngestor } = fixture(
+      bars(friday, 1),
+      { at: sunday - MINUTE, ok: true },
+    );
+    const ingestor = makeIngestor(jest.fn().mockResolvedValue(true), [
+      provider,
+    ]);
+    fetchCandles.mockResolvedValue([
+      { ts: friday, open: 1, high: 2, low: 0.5, close: 1.2 },
+    ]);
+
+    await expect(ingestor.refreshSeries('USDCAD', 'D1')).resolves.toBe(
+      'refreshed',
+    );
+    await expect(service.getLiveUpdate('USDCAD', 'D1')).resolves.toMatchObject({
+      stale: false,
+    });
+
+    clock.mockReturnValue(Date.UTC(2026, 11, 13, 22, 30));
+    await expect(service.getLiveUpdate('USDCAD', 'D1')).resolves.toMatchObject({
+      stale: true,
+    });
+  });
+
   it('serves stored bars as delayed when a gap repair cannot be saved', async () => {
     const stored = bars(thisBar).filter(
       (bar) => +bar.ts !== thisBar - 5 * HOUR,

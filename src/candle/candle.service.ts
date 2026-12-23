@@ -255,6 +255,7 @@ export class CandleService {
           newest.ts + barMs,
           isRegularlyClosed(pair, settled) ? settled : settled - barMs,
           barMs,
+          settled,
         );
       }
       const series = await this.enqueue(
@@ -415,9 +416,8 @@ export class CandleService {
     const barMs = timeframeSpec(timeframe).durationMs;
     const last = bars.at(-1);
     if (!last || !state?.ok) return true;
-    if (
-      this.hasTradingSlot(pair, last.ts + barMs, now - NEW_BAR_GRACE_MS, barMs)
-    ) {
+    const expected = now - NEW_BAR_GRACE_MS;
+    if (this.hasTradingSlot(pair, last.ts + barMs, expected, barMs, expected)) {
       return true;
     }
     const closed =
@@ -425,15 +425,21 @@ export class CandleService {
     return !closed && now - state.at > MAX_INGEST_AGE_MS;
   }
 
-  /** Whether any bar starting in [from, to) falls in trading hours. */
+  /**
+   * Whether any bar starting in [from, to) falls in trading hours. `until`
+   * leaves out trading after it, such as a Sunday reopening still to come.
+   */
   private hasTradingSlot(
     pair: string,
     from: number,
     to: number,
     barMs: number,
+    until = Infinity,
   ): boolean {
     for (let start = from; start < to; start += barMs) {
-      if (isTradingSlot(pair, start, barMs)) return true;
+      if (isTradingSlot(pair, start, Math.min(barMs, until - start))) {
+        return true;
+      }
     }
     return false;
   }
