@@ -2,6 +2,7 @@ import { Logger, OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
 import { PrismaService } from './prisma.service';
+import { createTransientRetryExtension } from './retry-transient';
 
 /** Injection token for the Prisma client used by background jobs and charts. */
 export const BACKGROUND_PRISMA = Symbol('BACKGROUND_PRISMA');
@@ -22,6 +23,11 @@ export class BackgroundPrismaClient
         connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
       }),
     });
+
+    // Same read retries as PrismaService (dropped connections, pool timeouts).
+    return this.$extends(
+      createTransientRetryExtension(),
+    ) as unknown as BackgroundPrismaClient;
   }
 
   async onModuleDestroy(): Promise<void> {
