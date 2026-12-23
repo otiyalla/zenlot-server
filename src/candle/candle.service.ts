@@ -246,12 +246,14 @@ export class CandleService {
         );
         if (!result) return false;
         await this.saveCandles(pair, timeframe, result.candles, result.source);
-        // An answer without the latest closed bar still needs a retry.
+        // An answer without the latest closed bar still needs a retry. The
+        // weekend close ends a session's last bar early, however long it is.
         const newest = result.candles[result.candles.length - 1];
+        const settled = now - BAR_CLOSE_GRACE_MS;
         return !this.hasTradingSlot(
           pair,
           newest.ts + barMs,
-          now - barMs - BAR_CLOSE_GRACE_MS,
+          isRegularlyClosed(pair, settled) ? settled : settled - barMs,
           barMs,
         );
       }

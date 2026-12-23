@@ -296,6 +296,25 @@ describe('reads with background ingestion', () => {
     );
   });
 
+  it('requires the bar cut short by the weekend close', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 11, 22, 2));
+    const { provider, fetchCandles, makeIngestor } = fixture([], undefined);
+    const ingestor = makeIngestor(jest.fn().mockResolvedValue(true), [
+      provider,
+    ]);
+    const bar = { open: 1, high: 2, low: 0.5, close: 1.2 };
+    const at = (hour: number) => ({ ts: Date.UTC(2026, 11, 11, hour), ...bar });
+
+    fetchCandles.mockResolvedValueOnce([at(12), at(16)]);
+    await expect(ingestor.refreshSeries('USDCAD', 'H4')).resolves.toBe(
+      'failed',
+    );
+    fetchCandles.mockResolvedValueOnce([at(12), at(16), at(20)]);
+    await expect(ingestor.refreshSeries('USDCAD', 'H4')).resolves.toBe(
+      'refreshed',
+    );
+  });
+
   it('serves stored bars as delayed when a gap repair cannot be saved', async () => {
     const stored = bars(thisBar).filter(
       (bar) => +bar.ts !== thisBar - 5 * HOUR,
