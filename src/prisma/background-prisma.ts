@@ -3,7 +3,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
 import { PrismaService } from './prisma.service';
 
-/** Injection token for the Prisma client used by background jobs. */
+/** Injection token for the Prisma client used by background jobs and charts. */
 export const BACKGROUND_PRISMA = Symbol('BACKGROUND_PRISMA');
 
 const MAX_CONNECTIONS = 5;
@@ -44,7 +44,7 @@ export function createBackgroundPrisma(prisma: PrismaService): PrismaClient {
     );
   }
   new Logger('BackgroundPrisma').log(
-    'Background jobs are using BACKGROUND_DATABASE_URL',
+    'Background jobs and charts are using BACKGROUND_DATABASE_URL',
   );
   return new BackgroundPrismaClient(connectionString);
 }

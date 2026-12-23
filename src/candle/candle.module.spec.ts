@@ -45,7 +45,8 @@ describe('CandleModule', () => {
         ...providers,
         ProviderBudget,
         { provide: ConfigService, useValue: { get: jest.fn() } },
-        { provide: PrismaService, useValue: db },
+        // Any use of the main (Accelerate) client fails the test.
+        { provide: PrismaService, useValue: {} },
         { provide: BACKGROUND_PRISMA, useValue: db },
         { provide: getQueueToken(CANDLE_INGEST_QUEUE), useValue: queue },
       ],

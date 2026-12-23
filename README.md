@@ -138,7 +138,9 @@ reads stored bars. A request still fetches history that was never stored.
   attempts count too; ordinary chart reads retain their existing policy.
   If Redis is unavailable, background workers skip upstream calls.
 - Stored bars that are behind are returned with `stale: true`.
-- Job writes use `BACKGROUND_DATABASE_URL` when it is set.
+- All candle reads and writes, from requests and from the job, use
+  `BACKGROUND_DATABASE_URL` when it is set, instead of Accelerate. The server
+  must be able to reach that host on port 5432.
 - The queue's worker, and its Redis connection, exist only with the flag on.
   Switching it off leaves the schedule in Redis, where it does nothing until an
   enabled server picks it up again.
