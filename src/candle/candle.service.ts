@@ -82,6 +82,8 @@ interface GapFill {
 
 /** Default bars to return when the caller doesn't bound the window. */
 const DEFAULT_BAR_COUNT = 300;
+/** Newest bars sent with each live update. */
+const LIVE_BAR_COUNT = 3;
 /** Maximum number of bars accepted in a single request. */
 const MAX_BAR_COUNT = 300;
 const LIVE_WINDOW_TOLERANCE_MS = 30_000;
@@ -134,6 +136,8 @@ export class CandleService {
   private readonly gapFillInflight = new Map<string, Promise<GapFill>>();
   private readonly seriesQueue = new Map<string, Promise<unknown>>();
   private readonly seriesInflight = new Map<string, Promise<CandleSeries>>();
+  /** Separate from seriesInflight, which a read in here may wait on. */
+  private readonly ingestedInflight = new Map<string, Promise<CandleSeries>>();
   private readonly liveInflight = new Map<
     string,
     Promise<LiveCandleUpdate | null>
@@ -195,9 +199,21 @@ export class CandleService {
     const rangeKey = `${pair}:${params.timeframe}:${params.from ?? 'default'}:${params.to ?? 'default'}`;
     const load = () =>
       this.enqueue(pair, params.timeframe, rangeKey, from, to, now);
-    return this.ingestionSeries()
-      ? this.readIngested(pair, params.timeframe, from, to, now, load)
-      : load();
+    if (!this.ingestionSeries()) return load();
+    const inflight = this.ingestedInflight.get(rangeKey);
+    if (inflight) return inflight;
+    const request = this.readIngested(
+      pair,
+      params.timeframe,
+      from,
+      to,
+      now,
+      load,
+    ).finally(() => {
+      this.ingestedInflight.delete(rangeKey);
+    });
+    this.ingestedInflight.set(rangeKey, request);
+    return request;
   }
 
   /**
@@ -230,7 +246,7 @@ export class CandleService {
       // Fetch from the last stored bar, or the whole window for a new series.
       const source = await this.selectSource(pair, timeframe);
       const last = (
-        await this.readRange(pair, timeframe, oldest, now, source)
+        await this.readRange(pair, timeframe, oldest, now, source, 1)
       ).at(-1);
       const from = last
         ? Math.max(oldest, Math.min(last.ts - barMs, now - 3 * barMs))
@@ -396,6 +412,7 @@ export class CandleService {
       now - DEFAULT_BAR_COUNT * barMs,
       now,
       source,
+      LIVE_BAR_COUNT,
     );
     if (!bars.length && source) {
       // Subscribers still need the last known bar to be told it is delayed.
@@ -406,7 +423,7 @@ export class CandleService {
     return this.toSeries(
       pair,
       timeframe,
-      bars.slice(-3),
+      bars,
       source,
       this.isDelayed(pair, timeframe, bars, state, now),
     );
@@ -953,12 +970,14 @@ export class CandleService {
     return request;
   }
 
+  /** Stored bars in [from, to], oldest first; only the `newest` few if set. */
   private async readRange(
     pair: string,
     timeframe: Timeframe,
     from: number,
     to: number,
     source?: CandleSource,
+    newest?: number,
   ): Promise<Candle[]> {
     const query = {
       where: {
@@ -967,7 +986,16 @@ export class CandleService {
         ...(source ? { source } : {}),
         ts: { gte: new Date(from), lte: new Date(to) },
       },
-      orderBy: { ts: 'asc' as const },
+      select: {
+        ts: true,
+        open: true,
+        high: true,
+        low: true,
+        close: true,
+        volume: true,
+      },
+      orderBy: { ts: newest ? ('desc' as const) : ('asc' as const) },
+      ...(newest ? { take: newest } : {}),
     };
     const legacy = await this.prisma.candle.findMany(query);
     let rows = legacy;
@@ -978,7 +1006,11 @@ export class CandleService {
         [...legacy, ...isolated].map((row) => [+row.ts, row]),
       );
       rows = [...merged.values()].sort((a, b) => +a.ts - +b.ts);
+    } else if (newest) {
+      rows = legacy.reverse();
     }
+    // Each table returned its newest bars, so the newest overall are in there.
+    if (newest) rows = rows.slice(-newest);
     return rows.map((r) => ({
       ts: r.ts.getTime(),
       open: r.open,
