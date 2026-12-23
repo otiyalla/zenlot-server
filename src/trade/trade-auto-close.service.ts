@@ -3,7 +3,8 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
-import { calculatedRate } from '../quote/calculated-rate';
+import { isRegularlyClosed } from '../candle/util/gap-detection.util';
+import { calculatedRate, isRecentPrice } from '../quote/calculated-rate';
 import { QuoteGateway } from '../quote/quote.gateway';
 import { QuoteService } from '../quote/quote.service';
 import { DrawdownService } from '../risk/drawdown.service';
@@ -62,7 +63,7 @@ interface BreachFlags {
 @Injectable()
 export class TradeAutoCloseService implements OnModuleInit {
   private readonly logger = new Logger(TradeAutoCloseService.name);
-  /** When each calculated pair was last priced; a failed attempt isn't kept. */
+  /** When each calculated pair was last checked without a failure. */
   private readonly calculatedPricedAt = new Map<string, number>();
 
   constructor(
@@ -106,13 +107,12 @@ export class TradeAutoCloseService implements OnModuleInit {
 
     for (const [symbol, trades] of tradesBySymbol.entries()) {
       const calculated = calculatedRate(symbol) !== undefined;
-      const pricedAt = this.calculatedPricedAt.get(symbol);
-      if (
-        calculated &&
-        pricedAt !== undefined &&
-        Date.now() - pricedAt < CALCULATED_PAIR_WAIT_MS
-      ) {
-        continue;
+      if (calculated) {
+        const now = Date.now();
+        const pricedAt = this.calculatedPricedAt.get(symbol) ?? -Infinity;
+        if (now - pricedAt < CALCULATED_PAIR_WAIT_MS) continue;
+        // There is no recent price to be had, so don't spend calls asking.
+        if (isRegularlyClosed(symbol, now)) continue;
       }
 
       let price: number;
@@ -122,8 +122,12 @@ export class TradeAutoCloseService implements OnModuleInit {
           quote: symbol.substring(3, 6),
         });
         price = result.price;
-        if (!Number.isFinite(price)) {
+        if (!Number.isFinite(price) || price <= 0) {
           throw new Error(`Invalid price returned for ${symbol}`);
+        }
+        // The fallback providers don't say how old their prices are.
+        if (calculated && !isRecentPrice(result.observedAt)) {
+          throw new Error(`No recent price for ${symbol}`);
         }
         if (calculated) this.calculatedPricedAt.set(symbol, Date.now());
       } catch (error) {
@@ -143,6 +147,8 @@ export class TradeAutoCloseService implements OnModuleInit {
           try {
             await this.closeTriggeredTrade(trade, trigger);
           } catch (tradeError) {
+            // The trade is still open: check it again on the next scan.
+            this.calculatedPricedAt.delete(symbol);
             this.logger.error(
               `Failed to auto-close trade ${trade.id}`,
               tradeError,
@@ -371,7 +377,7 @@ export class TradeAutoCloseService implements OnModuleInit {
         base: quoteCurrency,
         quote: accountCurrency,
       });
-      if (!Number.isFinite(price)) {
+      if (!Number.isFinite(price) || price <= 0) {
         throw new Error('Invalid closing exchange rate returned');
       }
       return price;

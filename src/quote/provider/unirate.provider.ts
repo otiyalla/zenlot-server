@@ -82,7 +82,7 @@ export class UniRateClient implements FxQuote {
       const rawPrice = data?.result;
       const price =
         typeof rawPrice === 'number' ? rawPrice : Number.parseFloat(rawPrice);
-      if (!Number.isFinite(price)) {
+      if (!Number.isFinite(price) || price <= 0) {
         throw new Error(`Invalid UniRate response for ${base}/${quote}`);
       }
 

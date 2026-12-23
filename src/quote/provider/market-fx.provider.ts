@@ -7,8 +7,9 @@ import {
   FxMarketQuote,
   FxMarketQuoteSnapshot,
   FxQuote,
+  FxRate,
 } from '../interface/quote.interface';
-import { calculatedRate } from '../calculated-rate';
+import { areTogether, calculatedRate, isRecentPrice } from '../calculated-rate';
 import { ProviderBudget } from '../../candle/util/provider-budget';
 
 const MARKET_FX_BASE_URL = 'https://api.twelvedata.com';
@@ -24,7 +25,11 @@ type MarketFxErrorResponse = {
 };
 
 type MarketFxPriceResponse = {
+  /** From /price. */
   price?: number | string;
+  /** From /exchange_rate, with the time of the rate in seconds. */
+  rate?: number | string;
+  timestamp?: number;
 } & MarketFxErrorResponse;
 
 type MarketFxQuoteResponse = {
@@ -157,7 +162,7 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     this.providerBudget.recordFailure('twelvedata', rateLimited);
   }
 
-  async fxRate(symbols: Currencies | string): Promise<{ price: number }> {
+  async fxRate(symbols: Currencies | string): Promise<FxRate> {
     this.requireClient();
     const { base, quote } = this.parseSymbols(symbols);
     if (!base || !quote) {
@@ -165,31 +170,42 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     }
 
     const calculated = calculatedRate(`${base}${quote}`);
-    if (!calculated) return this.fetchRate({ base, quote });
+    if (!calculated) {
+      const { price } = await this.fetchRate({ base, quote }, '/price');
+      return { price };
+    }
 
-    // One at a time, so a failed price doesn't spend a call on the next.
+    // One at a time, so an unusable price doesn't spend a call on the next.
     const prices: number[] = [];
+    const times: number[] = [];
     for (const leg of calculated.legs) {
-      prices.push((await this.fetchRate(leg)).price);
+      const { price, observedAt } = await this.fetchRate(leg, '/exchange_rate');
+      if (!isRecentPrice(observedAt)) {
+        throw new Error(`No recent ${leg.base}/${leg.quote} price`);
+      }
+      prices.push(price);
+      times.push(observedAt);
     }
-    const price = calculated.combine(prices);
-    if (!Number.isFinite(price) || price <= 0) {
-      throw new Error(`Could not calculate a price for ${base}/${quote}`);
+    if (!areTogether(times)) {
+      throw new Error(`Prices for ${base}/${quote} are too far apart in time`);
     }
-    return { price };
+    return {
+      price: calculated.combine(prices),
+      observedAt: Math.min(...times),
+    };
   }
 
-  private async fetchRate({
-    base,
-    quote,
-  }: ParsedCurrencies): Promise<{ price: number }> {
+  private async fetchRate(
+    { base, quote }: ParsedCurrencies,
+    url: '/price' | '/exchange_rate',
+  ): Promise<FxRate> {
     const client = this.requireClient();
     this.assertBudgetAvailable();
     const symbol = this.formatPairSymbol({ base, quote });
 
     try {
       const { data } = await client<MarketFxPriceResponse>({
-        url: '/price',
+        url,
         params: {
           symbol,
           apikey: this.apiKey,
@@ -198,13 +214,17 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
 
       this.assertApiSuccess(data, symbol);
 
-      const price = this.toNumber(data.price);
-      if (price === undefined) {
-        throw new Error(`Price not found in market FX response for ${symbol}`);
+      const price = this.toNumber(url === '/price' ? data.price : data.rate);
+      if (price === undefined || price <= 0) {
+        throw new Error(`No valid price in market FX response for ${symbol}`);
       }
 
       this.providerBudget.recordSuccess('twelvedata');
-      return { price };
+      const seconds = this.toNumber(data.timestamp);
+      return {
+        price,
+        ...(seconds !== undefined ? { observedAt: seconds * 1000 } : {}),
+      };
     } catch (error) {
       this.recordFailure(error);
       if (axios.isAxiosError(error) && error.response?.status === 401) {

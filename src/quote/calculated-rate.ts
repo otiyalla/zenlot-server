@@ -4,6 +4,24 @@ interface CalculatedRate {
   combine: (prices: number[]) => number;
 }
 
+/** Oldest price worth calculating with, or closing a trade on. */
+const MAX_PRICE_AGE_MS = 5 * 60_000;
+/** Prices combined into one rate must be from about the same moment. */
+const MAX_LEG_SKEW_MS = 2 * 60_000;
+
+export function isRecentPrice(
+  observedAt: number | undefined,
+  now: number = Date.now(),
+): observedAt is number {
+  return (
+    observedAt !== undefined && Math.abs(now - observedAt) <= MAX_PRICE_AGE_MS
+  );
+}
+
+export function areTogether(times: number[]): boolean {
+  return Math.max(...times) - Math.min(...times) <= MAX_LEG_SKEW_MS;
+}
+
 /** Pairs our Twelve Data plan won't quote, worked out from ones it does. */
 const CALCULATED_RATES = new Map<string, CalculatedRate>([
   [
