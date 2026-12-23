@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import axios from 'axios';
+import { Prisma } from '../../prisma/generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   Candle,
@@ -53,12 +54,17 @@ interface FetchResult {
   source: CandleSource;
 }
 
+interface GapFill {
+  /** Set when bars were fetched and stored. */
+  source?: CandleSource;
+  /** True when no provider could be asked successfully. */
+  failed: boolean;
+}
+
 /** Default bars to return when the caller doesn't bound the window. */
 const DEFAULT_BAR_COUNT = 300;
 /** Maximum number of bars accepted in a single request. */
 const MAX_BAR_COUNT = 300;
-/** Upsert chunk size to keep transactions bounded. */
-const UPSERT_CHUNK = 200;
 const LIVE_WINDOW_TOLERANCE_MS = 30_000;
 const NEW_BAR_GRACE_MS = 5 * 60_000;
 const MIN_HISTORY_COVERAGE = 0.75;
@@ -86,6 +92,25 @@ const MAX_INTERIOR_RETRY_KEYS = 2_000;
 
 const PRICE_PRECISION: Record<string, number> = { JPY: 3, XAG: 3, XAU: 2 };
 
+type StoredCandle = Prisma.candleCreateManyInput & {
+  ts: Date;
+  volume: number | null;
+};
+
+function isSameBar(
+  a: Omit<StoredCandle, 'pair' | 'timeframe'>,
+  b: StoredCandle,
+): boolean {
+  return (
+    a.open === b.open &&
+    a.high === b.high &&
+    a.low === b.low &&
+    a.close === b.close &&
+    a.volume === b.volume &&
+    a.source === b.source
+  );
+}
+
 function hasValidPrices({ open, high, low, close }: Candle): boolean {
   return (
     [open, high, low, close].every(Number.isFinite) &&
@@ -98,10 +123,7 @@ function hasValidPrices({ open, high, low, close }: Candle): boolean {
 @Injectable()
 export class CandleService {
   private readonly logger = new Logger(CandleService.name);
-  private readonly gapFillInflight = new Map<
-    string,
-    Promise<CandleSource | undefined>
-  >();
+  private readonly gapFillInflight = new Map<string, Promise<GapFill>>();
   private readonly seriesQueue = new Map<string, Promise<unknown>>();
   private readonly seriesInflight = new Map<string, Promise<CandleSeries>>();
   private readonly liveInflight = new Map<
@@ -123,9 +145,9 @@ export class CandleService {
 
   /**
    * Read-through cache entry point. Returns the requested window from Postgres,
-   * fetching+persisting any missing/stale sub-ranges from upstream first. If all
-   * providers fail, whatever is already cached is still returned (degraded, not
-   * an error) so a transient upstream outage doesn't break the chart.
+   * fetching+persisting any missing/stale sub-ranges from upstream first. If the
+   * refresh fails, whatever is already cached is still returned (degraded, not
+   * an error) so a provider or write failure doesn't break the chart.
    */
   async getCandles(params: {
     symbol: string;
@@ -156,13 +178,19 @@ export class CandleService {
     // Serialize source selection and backfill for this market within a server
     // process; different pairs/timeframes still run concurrently.
     const key = `${pair}:${params.timeframe}`;
-    const rangeKey = `${key}:${from}:${to}`;
+    // Key on what the caller asked for, not the resolved window: default
+    // windows move every millisecond but must share one in-flight refresh.
+    const rangeKey = `${key}:${params.from ?? 'default'}:${params.to ?? 'default'}`;
     const inflight = this.seriesInflight.get(rangeKey);
     if (inflight) return inflight;
     const previous = this.seriesQueue.get(key);
     const request = (async () => {
       await previous?.catch(() => undefined);
-      return this.loadSeries(pair, params.timeframe, from, to, now);
+      try {
+        return await this.loadSeries(pair, params.timeframe, from, to, now);
+      } catch (error) {
+        return this.loadStoredSeries(pair, params.timeframe, from, to, error);
+      }
     })();
     this.seriesQueue.set(key, request);
     this.seriesInflight.set(rangeKey, request);
@@ -181,6 +209,69 @@ export class CandleService {
     to: number,
     now: number,
   ): Promise<CandleSeries> {
+    const enabled = process.env.CANDLE_FAILOVER_ENABLED === 'true';
+    let source = await this.selectSource(pair, timeframe);
+    if (
+      enabled &&
+      to >= now - LIVE_WINDOW_TOLERANCE_MS &&
+      !isRegularlyClosed(pair, now)
+    ) {
+      return this.loadResilientSeries(pair, timeframe, from, to, now, source);
+    }
+    let existing = await this.readRange(pair, timeframe, from, to, source);
+    const barMs = timeframeSpec(timeframe).durationMs;
+
+    // Recheck after edge fills: a nonempty provider response can still have
+    // an interior hole, even on the first request for a window.
+    const edges = detectGaps(existing, from, to, barMs, now).filter(
+      (gap) => gap.reason !== 'interior',
+    );
+    let refreshFailed = false;
+    for (const gap of edges) {
+      const fill = await this.fillGap(
+        pair,
+        timeframe,
+        gap.from,
+        gap.to,
+        source,
+      );
+      source ??= fill.source;
+      // A missed backfill of old history doesn't make the newest bars stale.
+      if (gap.reason !== 'head') refreshFailed ||= fill.failed;
+    }
+    if (edges.length)
+      existing = await this.readRange(pair, timeframe, from, to, source);
+
+    if (source) {
+      existing = await this.repairInteriorGaps(
+        pair,
+        timeframe,
+        from,
+        to,
+        now,
+        source,
+        existing,
+      );
+    }
+    return this.toSeries(
+      pair,
+      timeframe,
+      existing,
+      source,
+      // Live windows always say so explicitly: clients keep a delayed badge
+      // until they are told `stale: false`.
+      refreshFailed
+        ? true
+        : to >= now - LIVE_WINDOW_TOLERANCE_MS
+          ? false
+          : undefined,
+    );
+  }
+
+  private async selectSource(
+    pair: string,
+    timeframe: Timeframe,
+  ): Promise<CandleSource | undefined> {
     // Select from the whole cache, not from the requested page. Otherwise
     // scrolling back can pick a different provider than the live update.
     const enabled = process.env.CANDLE_FAILOVER_ENABLED === 'true';
@@ -206,53 +297,36 @@ export class CandleService {
             select: { source: true },
           })
         : undefined);
-    let source = this.providers.find((p) => p.source === head?.source)?.source;
-    if (
-      enabled &&
-      to >= now - LIVE_WINDOW_TOLERANCE_MS &&
-      !isRegularlyClosed(pair, now)
-    ) {
-      return this.loadResilientSeries(pair, timeframe, from, to, now, source);
-    }
-    let existing = await this.readRange(pair, timeframe, from, to, source);
-    const barMs = timeframeSpec(timeframe).durationMs;
+    return this.providers.find((p) => p.source === head?.source)?.source;
+  }
 
-    // Recheck after edge fills: a nonempty provider response can still have
-    // an interior hole, even on the first request for a window.
-    const edges = detectGaps(existing, from, to, barMs, now).filter(
-      (gap) => gap.reason !== 'interior',
+  /**
+   * Fallback when a refresh throws: serve what is stored, marked stale. With
+   * nothing stored (or the read failing too) the original error is rethrown.
+   */
+  private async loadStoredSeries(
+    pair: string,
+    timeframe: Timeframe,
+    from: number,
+    to: number,
+    error: unknown,
+  ): Promise<CandleSeries> {
+    this.logger.error(
+      `Candle refresh failed for ${pair} ${timeframe}: ${(error as Error).message}`,
     );
-    for (const gap of edges) {
-      const fetched = await this.fillGap(
-        pair,
-        timeframe,
-        gap.from,
-        gap.to,
-        source,
-      );
-      source ??= fetched;
+    Sentry.captureException(error, {
+      extra: { context: 'CandleService.refresh', pair, timeframe },
+    });
+    let source: CandleSource | undefined;
+    let stored: Candle[];
+    try {
+      source = await this.selectSource(pair, timeframe);
+      stored = await this.readRange(pair, timeframe, from, to, source);
+    } catch {
+      throw error;
     }
-    if (edges.length)
-      existing = await this.readRange(pair, timeframe, from, to, source);
-
-    if (source) {
-      existing = await this.repairInteriorGaps(
-        pair,
-        timeframe,
-        from,
-        to,
-        now,
-        source,
-        existing,
-      );
-    }
-    return this.toSeries(
-      pair,
-      timeframe,
-      existing,
-      source,
-      enabled && to >= now - LIVE_WINDOW_TOLERANCE_MS ? false : undefined,
-    );
+    if (!stored.length) throw error;
+    return this.toSeries(pair, timeframe, stored, source, true);
   }
 
   private async repairInteriorGaps(
@@ -366,7 +440,7 @@ export class CandleService {
         )
       : null;
     if (result && isFresh(result.candles)) {
-      await this.upsertCandles(pair, timeframe, result.candles, result.source);
+      await this.saveCandles(pair, timeframe, result.candles, result.source);
       const recovered = await this.tryRecovery(
         pair,
         timeframe,
@@ -463,7 +537,7 @@ export class CandleService {
   ): Promise<void> {
     // Stage the new feed's data before publishing its source. Both providers'
     // history remains separate, so a failed write can't poison the old source.
-    await this.upsertCandles(pair, timeframe, result.candles, result.source);
+    await this.saveCandles(pair, timeframe, result.candles, result.source);
     await this.prisma.candleFeed.upsert({
       where: { pair_timeframe: { pair, timeframe } },
       create: { pair, timeframe, source: result.source },
@@ -552,29 +626,32 @@ export class CandleService {
     from: number,
     to: number,
     source?: CandleSource,
-  ): Promise<CandleSource | undefined> {
+  ): Promise<GapFill> {
     const key = `${pair}:${timeframe}:${source ?? 'any'}:${from}:${to}`;
     const inflight = this.gapFillInflight.get(key);
     if (inflight) return inflight;
 
-    const request = (async () => {
+    const request = (async (): Promise<GapFill> => {
       try {
+        let answered = false;
         const result = await this.fetchFromProviders(
           pair,
           timeframe,
           from,
           to,
           source,
+          () => (answered = true),
         );
         if (result && result.candles.length > 0) {
-          await this.upsertCandles(
+          await this.saveCandles(
             pair,
             timeframe,
             result.candles,
             result.source,
           );
-          return result.source;
+          return { source: result.source, failed: false };
         }
+        return { failed: !answered };
       } finally {
         this.gapFillInflight.delete(key);
       }
@@ -627,6 +704,7 @@ export class CandleService {
     from: number,
     to: number,
     source?: CandleSource,
+    onAnswer?: () => void,
   ): Promise<FetchResult | null> {
     for (const provider of this.providers) {
       if (source && provider.source !== source) continue;
@@ -640,6 +718,7 @@ export class CandleService {
           )
           .sort((a, b) => a.ts - b.ts);
         this.budget.recordSuccess(provider.source);
+        onAnswer?.();
         if (candles.length > 0) {
           return { candles, source: provider.source };
         }
@@ -667,45 +746,102 @@ export class CandleService {
   }
 
   /**
-   * Persist fetched bars. Inserts new bars and updates existing ones (so the
-   * forming/last bar refreshes). Chunked upserts in a transaction.
+   * Persist fetched bars, writing only those that are new or differ from what
+   * is stored (typically the forming bar and its predecessor). At most one
+   * bulk insert and one bulk upsert, with no transaction: both are safe to
+   * repeat, so a partial write is repaired by the next refresh.
    */
-  private async upsertCandles(
+  private async saveCandles(
     pair: string,
     timeframe: Timeframe,
     candles: Candle[],
     source: CandleSource,
   ): Promise<void> {
-    for (let i = 0; i < candles.length; i += UPSERT_CHUNK) {
-      const chunk = candles.slice(i, i + UPSERT_CHUNK);
-      await this.prisma.$transaction(
-        chunk.map((c) => {
-          const data = {
+    if (!candles.length) return;
+    // One row per timestamp: ON CONFLICT cannot touch the same row twice.
+    const rows = [
+      ...new Map(
+        candles.map((c): [number, StoredCandle] => [
+          c.ts,
+          {
+            pair,
+            timeframe,
+            ts: new Date(c.ts),
             open: c.open,
             high: c.high,
             low: c.low,
             close: c.close,
-            volume: Number.isFinite(c.volume) ? c.volume : null,
+            volume: Number.isFinite(c.volume) ? (c.volume as number) : null,
             source,
-          };
-          const ts = new Date(c.ts);
-          const create = { pair, timeframe, ts, ...data };
-          if (process.env.CANDLE_FAILOVER_ENABLED === 'true') {
-            return this.prisma.candleProviderBar.upsert({
-              where: {
-                pair_timeframe_source_ts: { pair, timeframe, source, ts },
-              },
-              create,
-              update: data,
-            });
-          }
-          return this.prisma.candle.upsert({
-            where: { pair_timeframe_ts: { pair, timeframe, ts } },
-            create,
-            update: data,
-          });
-        }),
-      );
+          },
+        ]),
+      ).values(),
+    ];
+    const isolated = process.env.CANDLE_FAILOVER_ENABLED === 'true';
+    const times = rows.map((row) => +row.ts);
+    const where = {
+      pair,
+      timeframe,
+      ts: {
+        gte: new Date(Math.min(...times)),
+        lte: new Date(Math.max(...times)),
+      },
+    };
+    const stored = isolated
+      ? await this.prisma.candleProviderBar.findMany({
+          where: { ...where, source },
+        })
+      : await this.prisma.candle.findMany({ where });
+    const storedByTs = new Map(stored.map((row) => [+row.ts, row]));
+
+    const added: StoredCandle[] = [];
+    const changed: StoredCandle[] = [];
+    for (const row of rows) {
+      const current = storedByTs.get(+row.ts);
+      if (!current) added.push(row);
+      else if (!isSameBar(current, row)) changed.push(row);
     }
+
+    if (added.length) {
+      const args = { data: added, skipDuplicates: true };
+      const inserted = isolated
+        ? await this.prisma.candleProviderBar.createMany(args)
+        : await this.prisma.candle.createMany(args);
+      // A concurrent insert after the read must not discard this refresh.
+      if (inserted && inserted.count < added.length) changed.push(...added);
+    }
+    if (changed.length) await this.updateCandles(changed, isolated);
+  }
+
+  /** Overwrite existing bars in a single statement. */
+  private async updateCandles(
+    rows: StoredCandle[],
+    isolated: boolean,
+  ): Promise<void> {
+    const table = Prisma.raw(isolated ? '"candleProviderBar"' : '"candle"');
+    const key = Prisma.raw(
+      isolated
+        ? '"pair", "timeframe", "source", "ts"'
+        : '"pair", "timeframe", "ts"',
+    );
+    const now = new Date();
+    // Casts are required: Postgres types untyped multi-row VALUES as text.
+    const values = rows.map(
+      (r) =>
+        Prisma.sql`(${r.pair}, ${r.timeframe}, ${r.ts}::timestamp(3), ${r.open}::float8, ${r.high}::float8, ${r.low}::float8, ${r.close}::float8, ${r.volume}::float8, ${r.source}, ${now}::timestamp(3))`,
+    );
+    await this.prisma.$executeRaw(Prisma.sql`
+      INSERT INTO ${table}
+        ("pair", "timeframe", "ts", "open", "high", "low", "close", "volume", "source", "updatedAt")
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT (${key}) DO UPDATE SET
+        "open" = EXCLUDED."open",
+        "high" = EXCLUDED."high",
+        "low" = EXCLUDED."low",
+        "close" = EXCLUDED."close",
+        "volume" = EXCLUDED."volume",
+        "source" = EXCLUDED."source",
+        "updatedAt" = EXCLUDED."updatedAt"
+    `);
   }
 }
