@@ -57,6 +57,7 @@ describe('TradeAutoCloseService', () => {
     accountCurrency = trades[0]?.accountCurrency ?? 'USD',
   ) => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const txTradeUpdate = jest.fn().mockResolvedValue({});
     const prisma = {
       user: { findUnique: jest.fn().mockResolvedValue({ language: 'en' }) },
       trade: {
@@ -78,7 +79,7 @@ describe('TradeAutoCloseService', () => {
       $transaction: jest.fn((cb: (tx: unknown) => unknown) =>
         cb({
           $queryRaw: jest.fn().mockResolvedValue([{ accountCurrency }]),
-          trade: { updateMany },
+          trade: { updateMany, update: txTradeUpdate },
           // The auto-close path snapshots breach flags before/after settlement
           // to detect newly tripped circuit breakers for a drawdown push.
           drawdownState: {
@@ -121,6 +122,7 @@ describe('TradeAutoCloseService', () => {
     );
 
     return {
+      txTradeUpdate,
       drawdown,
       gateway,
       notifications,
@@ -215,6 +217,31 @@ describe('TradeAutoCloseService', () => {
       'user-1',
       expect.closeTo(200, 6),
     );
+  });
+
+  it('records settlement evidence for the delta it applied (SCRUM-94)', async () => {
+    const { drawdown, prisma, quoteService, service, txTradeUpdate } =
+      createSubject();
+    quoteService.fxRate.mockResolvedValue({ price: 1.11 });
+    drawdown.settleRealizedPnL.mockResolvedValue({
+      appliedPnl: 200,
+      balanceEpoch: 1,
+    });
+
+    await service.scanOpenTrades();
+
+    expect(getLastUpdateArg(prisma.trade.updateMany).data).toMatchObject({
+      settlementState: 'verified_not_applied',
+    });
+    expect(txTradeUpdate).toHaveBeenCalledWith({
+      where: { id: 'trade-1' },
+      data: expect.objectContaining({
+        settlementState: 'verified_applied',
+        settledPnl: 200,
+        settledCurrency: 'USD',
+        settledBalanceEpoch: 1,
+      }),
+    });
   });
 
   it('auto-closes a CAD trade without updating a USD ledger', async () => {

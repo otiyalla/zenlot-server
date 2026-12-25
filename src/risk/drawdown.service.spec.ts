@@ -135,12 +135,11 @@ describe('DrawdownService.settleRealizedPnL', () => {
       },
     };
 
-    await new DrawdownService({} as unknown as PrismaService).settleRealizedPnL(
-      tx as never,
-      'u1',
-      100,
-    );
+    const applied = await new DrawdownService(
+      {} as unknown as PrismaService,
+    ).settleRealizedPnL(tx as never, 'u1', 100);
 
+    expect(applied).toBeNull();
     expect(drawdownUpdate).not.toHaveBeenCalled();
     expect(profileUpdate).not.toHaveBeenCalled();
   });
@@ -186,12 +185,12 @@ describe('DrawdownService.settleRealizedPnL', () => {
       },
     };
 
-    await new DrawdownService({} as unknown as PrismaService).settleRealizedPnL(
-      tx as never,
-      'u1',
-      250,
-    );
+    const applied = await new DrawdownService(
+      {} as unknown as PrismaService,
+    ).settleRealizedPnL(tx as never, 'u1', 250.004);
 
+    // Evidence carries the exact rounded delta the balance received.
+    expect(applied).toEqual({ appliedPnl: 250, balanceEpoch: 0 });
     expect(dataOf(drawdownUpdate).accountBalance).toBe(10250);
     const profileData = dataOf(profileUpdate);
     expect(profileData.accountBalance).toEqual({ increment: 250 });
@@ -436,13 +435,15 @@ describe('DrawdownService.resetCircuitBreakers', () => {
         update,
       },
     });
-    const $transaction = jest.fn().mockImplementation(async (cb: (db: unknown) => Promise<unknown>) => {
-      // Execute callback for each row that would reach the transaction.
-      // In practice each $transaction call covers one row, so pass the first
-      // row that matches the userId the callback locks on.
-      const row = rows[0];
-      return cb(makeTxDb(row));
-    });
+    const $transaction = jest
+      .fn()
+      .mockImplementation(async (cb: (db: unknown) => Promise<unknown>) => {
+        // Execute callback for each row that would reach the transaction.
+        // In practice each $transaction call covers one row, so pass the first
+        // row that matches the userId the callback locks on.
+        const row = rows[0];
+        return cb(makeTxDb(row));
+      });
     const prisma = {
       drawdownState: { findMany, update },
       $transaction,

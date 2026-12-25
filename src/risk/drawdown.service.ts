@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, drawdownState } from '../../prisma/generated/prisma/client';
 import { calculateDrawdown, DrawdownState } from './engine';
+import type { AppliedSettlement } from './settlement-evidence';
 
 /** Prisma client or an interactive-transaction client. */
 type Db = PrismaService | Prisma.TransactionClient;
@@ -134,11 +135,16 @@ export class DrawdownService {
    * balance and recomputes drawdown. No-op when the user has no risk profile
    * (balance tracking applies only once they've set up a starting balance).
    * Used by both the manual close and the auto-close paths; pass a transaction
-   * client so the trade close and settlement move atomically.
+   * client so the trade close and settlement move atomically. Returns the
+   * applied delta and balance epoch, or null when nothing was applied.
    */
-  async settleRealizedPnL(db: Db, userId: string, pnl: number): Promise<void> {
+  async settleRealizedPnL(
+    db: Db,
+    userId: string,
+    pnl: number,
+  ): Promise<AppliedSettlement | null> {
     const profile = await db.riskProfile.findUnique({ where: { userId } });
-    if (!profile) return;
+    if (!profile) return null;
 
     const roundedPnl = roundCurrency(pnl);
 
@@ -151,6 +157,9 @@ export class DrawdownService {
         lastBalanceSetAt: new Date(),
       },
     });
+    // The exact delta this close applied, so callers can record it as
+    // settlement evidence in the same transaction (SCRUM-94).
+    return { appliedPnl: roundedPnl, balanceEpoch: profile.balanceEpoch ?? 0 };
   }
 
   /**

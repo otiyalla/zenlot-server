@@ -176,7 +176,11 @@ export class RiskProfileService {
       }
       const updated = await tx.riskProfile.upsert({
         where: { userId },
-        update: data,
+        // A manual balance is a rebase: settlements applied before it can no
+        // longer be reversed safely by a later delete (SCRUM-94).
+        update: balanceChanged
+          ? { ...data, balanceEpoch: { increment: 1 } }
+          : data,
         create: { userId, ...data },
         include: { user: { select: { accountCurrency: true } } },
       });

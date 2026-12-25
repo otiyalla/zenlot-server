@@ -48,6 +48,18 @@ model trade {
   // The original trade P&L was recorded but was not applied to live account balances.
   balanceReviewRequired Boolean @default(false)
   pnl                 Float?
+  // Settlement evidence (SCRUM-94). What a close actually applied to the live
+  // balance, written in the same transaction as the balance change. Deletes
+  // reverse only a verified settledPnl, never pnl.
+  // settlementState: verified_applied | verified_not_applied | legacy_unknown
+  // (null while the trade is open).
+  settledPnl          Decimal?             @db.Decimal(18, 2)
+  settledCurrency     String?
+  settlementState     String?
+  settledAt           DateTime?
+  // riskProfile.balanceEpoch at settlement; a later manual balance rebase
+  // means the settled delta can no longer be reversed safely.
+  settledBalanceEpoch Int?
   rMultiple           Float?
   // Phase 2 (Trade Evaluation) — stop adjustments logged after open. Each entry:
   // { ts: ISO8601, oldStop: number, newStop: number, reason: string }. The
@@ -82,6 +94,9 @@ model riskProfile {
   accountBalance          Decimal  @default(0) @db.Decimal(18, 2)
   lastBalanceSetAt        DateTime @default(now())
   lastBalanceSource       String   @default("manual") // 'manual' | 'trade_close'
+  // Bumped on every manual balance reconciliation. Settlement evidence records
+  // the epoch it applied in, so a delete after a rebase never reverses blindly.
+  balanceEpoch            Int      @default(0)
   // How the override confirmation is presented when a trade breaks a rule:
   // 'simple' = one acknowledgement; 'detailed' = tick each broken rule.
   overrideMode            String   @default("simple")
