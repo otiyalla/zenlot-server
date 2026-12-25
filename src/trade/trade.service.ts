@@ -15,6 +15,7 @@ import { Prisma, trade } from '../../prisma/generated/prisma/client';
 import { RiskCalculationService } from '../risk/risk-calculation.service';
 import { isRiskTracked } from '../risk/risk.mapper';
 import { SETTLED_STATUSES, TradeLogService } from '../risk/trade-log.service';
+import { assertTradeNoteHasNoTable } from '../journal/journal-tables.util';
 
 /**
  * Fields whose change alters a trade's capital exposure or reward sizing, so a
@@ -252,6 +253,9 @@ export class TradeService {
     updateTradeDto: UpdateTradeDto,
     preservePlannedRr = false,
   ): Prisma.tradeUpdateInput {
+    // Trade notes can't hold tables (SCRUM-85). Every update, the manual
+    // close included, builds its data here before writing anything.
+    assertTradeNoteHasNoTable(updateTradeDto.editorState);
     const {
       id: _,
       createdAt,
@@ -295,6 +299,8 @@ export class TradeService {
     updateTradeDto: UpdateTradeDto,
     language: string = 'en',
   ) {
+    // Refused before the risk recompute or any settlement runs (SCRUM-85).
+    assertTradeNoteHasNoTable(updateTradeDto.editorState);
     const existing = await this.findOneForUser(id, userId);
     const preservePlannedRr =
       existing.status === 'open' && isRiskTracked(existing);

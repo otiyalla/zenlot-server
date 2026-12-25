@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import { SignInDto } from './auth/dto/auth.dto';
 import { CreateFeedbackDto } from './feedback/dto/create-feedback.dto';
 import { CreateJournalDto } from './journal/dto/create-journal.dto';
+import { UpdateJournalDto } from './journal/dto/update-journal.dto';
 import { CreateTradeDto } from './trade/dto/create-trade.dto';
 import { CreateUserDto } from './user/dto/create-user.dto';
 
@@ -99,6 +100,36 @@ describe('Request validation boundaries', () => {
     });
 
     expect(await validate(dto)).toHaveLength(0);
+  });
+
+  it('accepts the journal revision and app version used by table saves (SCRUM-85)', async () => {
+    const validationPipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    const body = {
+      plainText: 'Week 51',
+      editorState: '{}',
+      appVersion: '1.7.0',
+      baseUpdatedAt: '2026-12-20T10:00:00.000Z',
+    };
+
+    await expect(
+      validationPipe.transform(body, {
+        type: 'body',
+        metatype: UpdateJournalDto,
+      }),
+    ).resolves.toMatchObject(body);
+    expect(
+      await validate(
+        plainToInstance(UpdateJournalDto, { baseUpdatedAt: 'yesterday' }),
+      ),
+    ).not.toHaveLength(0);
+    expect(
+      await validate(plainToInstance(UpdateJournalDto, { appVersion: 'x' })),
+    ).not.toHaveLength(0);
   });
 
   it('rejects unsupported feedback types', async () => {

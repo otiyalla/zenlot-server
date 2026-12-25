@@ -25,6 +25,7 @@ describe('JournalService', () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
     },
@@ -163,7 +164,12 @@ describe('JournalService', () => {
     const owner = createDto.userId;
 
     it('updates a standalone journal scoped to its owner', async () => {
-      prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: null });
+      const readAt = new Date('2026-12-20T10:00:00.000Z');
+      prisma.journal.findFirst.mockResolvedValueOnce({
+        tradeId: null,
+        editorState: null,
+        updatedAt: readAt,
+      });
 
       await service.updateByUser('journal-1', owner, {
         title: 'Updated review',
@@ -171,11 +177,20 @@ describe('JournalService', () => {
 
       expect(prisma.journal.findFirst).toHaveBeenCalledWith({
         where: { id: 'journal-1', userId: owner },
-        select: { tradeId: true },
+        select: { tradeId: true, editorState: true, updatedAt: true },
       });
+      // Every write lands on the note as read and moves its revision forward.
       expect(prisma.journal.update).toHaveBeenCalledWith({
-        where: { id: 'journal-1', userId: owner, tradeId: null },
-        data: { title: 'Updated review' },
+        where: {
+          id: 'journal-1',
+          userId: owner,
+          tradeId: null,
+          updatedAt: readAt,
+        },
+        data: {
+          title: 'Updated review',
+          updatedAt: expect.any(Date) as unknown,
+        },
         include: SAFE_AUTHOR_INCLUDE,
       });
       expect(prisma.trade.update).not.toHaveBeenCalled();
@@ -184,7 +199,12 @@ describe('JournalService', () => {
     it.each([undefined, '', 'Linked review'])(
       'updates the linked journal without writing the trade (title: %s)',
       async (title) => {
-        prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: 'trade-1' });
+        const readAt = new Date('2026-12-20T10:00:00.000Z');
+        prisma.journal.findFirst.mockResolvedValueOnce({
+          tradeId: 'trade-1',
+          editorState: null,
+          updatedAt: readAt,
+        });
 
         await service.updateByUser('journal-1', owner, {
           tradeId: 'trade-1',
@@ -194,13 +214,20 @@ describe('JournalService', () => {
           tags: ['review'],
         });
 
+        // Content writes only land on the note as it was read (SCRUM-85).
         expect(prisma.journal.update).toHaveBeenCalledWith({
-          where: { id: 'journal-1', userId: owner, tradeId: 'trade-1' },
+          where: {
+            id: 'journal-1',
+            userId: owner,
+            tradeId: 'trade-1',
+            updatedAt: readAt,
+          },
           data: {
             ...(title === undefined ? {} : { title }),
             plainText: 'Changed note',
             editorState: '{}',
             tags: ['review'],
+            updatedAt: expect.any(Date) as unknown,
           },
           include: SAFE_AUTHOR_INCLUDE,
         });

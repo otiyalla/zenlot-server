@@ -17,6 +17,7 @@ import { RiskProfileService } from './risk-profile.service';
 import { calculatePnL, calculateRMultiple } from './engine';
 import { executionToDirection, isRiskTracked } from './risk.mapper';
 import { LogTradeDto } from './dto/log-trade.dto';
+import { assertTradeNoteHasNoTable } from '../journal/journal-tables.util';
 import {
   COACHING_QUEUE,
   CoachingJobData,
@@ -83,6 +84,8 @@ export class TradeLogService {
     dto: LogTradeDto,
     language: string = 'en',
   ): Promise<trade> {
+    // Trade notes can't hold tables (SCRUM-85); refuse before any write.
+    assertTradeNoteHasNoTable(dto.editorState);
     const { calculation, governance } =
       await this.riskCalculationService.calculate(
         userId,

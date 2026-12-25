@@ -311,6 +311,37 @@ describe('TradeLogService.logTrade', () => {
     expect(data.editorState).toBe('{"blocks":[]}');
   });
 
+  it('refuses a trade note with a table and writes nothing (SCRUM-85)', async () => {
+    const { service, tradeCreate, govCreate, transaction, applyBalanceDelta } =
+      makeService({});
+    const tableNote = JSON.stringify({
+      root: {
+        type: 'root',
+        children: [
+          {
+            type: 'table',
+            children: [
+              {
+                type: 'tablerow',
+                children: [{ type: 'tablecell', children: [] }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    await expect(
+      service.logTrade('u1', 'USD', { ...setup, editorState: tableNote }),
+    ).rejects.toMatchObject({
+      response: { code: 'JOURNAL_TABLES_STANDALONE_ONLY' },
+    });
+    expect(transaction).not.toHaveBeenCalled();
+    expect(tradeCreate).not.toHaveBeenCalled();
+    expect(govCreate).not.toHaveBeenCalled();
+    expect(applyBalanceDelta).not.toHaveBeenCalled();
+  });
+
   it('defaults the journal to null when omitted', async () => {
     const { service, tradeCreate } = makeService({});
     await service.logTrade('u1', 'USD', setup);
