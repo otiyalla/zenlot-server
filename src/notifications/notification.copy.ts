@@ -38,6 +38,12 @@ const COACHING_BODY_MAX = 220;
 // limit: a Devanagari character takes 3 bytes, so 2,500 Hindi characters would
 // overflow it (SCRUM-90). ASCII text keeps its 2,500-character cap.
 const COACHING_DATA_MAX_BYTES = 2500;
+// Budget for the whole serialized title + body + data that Expo turns into the
+// APNs/FCM message. APNs allows 4,096 bytes in total, so about 1KB is left for
+// Expo's own envelope (aps, sound, channel and project ids). JSON escaping of
+// quotes, backslashes and control characters counts against this too, which is
+// why the raw coaching byte cap alone is not enough.
+export const PUSH_CONTENT_MAX_BYTES = 3000;
 
 /**
  * Lightweight markdown/whitespace cleanup for notification surfaces. The coach
@@ -78,6 +84,55 @@ export const truncateUtf8 = (text: string, maxBytes: number): string => {
     end += char.length;
   }
   return `${text.slice(0, end).trimEnd()}${ellipsis}`;
+};
+
+/** UTF-8 size of the push fields as they are serialized onto the wire. */
+export const serializedPushBytes = (
+  content: Pick<NotificationContent, 'title' | 'body' | 'data'>,
+): number =>
+  utf8Length(
+    JSON.stringify({
+      title: content.title,
+      body: content.body,
+      data: content.data,
+    }),
+  );
+
+/**
+ * Adds the coaching text to `data` so the serialized title, body and data stay
+ * within PUSH_CONTENT_MAX_BYTES. Identifiers in `data` are never touched; only
+ * the coaching text is shortened, at whole code points, with an ellipsis. If
+ * not even an ellipsis fits, the coaching key is left out and the app falls
+ * back to loading the coaching on tap.
+ */
+const withCoachingWithinBudget = (
+  title: string,
+  body: string,
+  data: Record<string, string>,
+  coaching: string,
+): Record<string, string> => {
+  const withText = (text: string) => ({ ...data, coaching: text });
+  const fits = (text: string) =>
+    serializedPushBytes({ title, body, data: withText(text) }) <=
+    PUSH_CONTENT_MAX_BYTES;
+
+  const capped = truncateUtf8(coaching, COACHING_DATA_MAX_BYTES);
+  if (fits(capped)) return withText(capped);
+
+  const chars = Array.from(coaching);
+  const cut = (n: number) => `${chars.slice(0, n).join('').trimEnd()}…`;
+  if (!fits(cut(0))) return data;
+
+  // Largest prefix that fits; the raw cap above already failed, so search
+  // below it.
+  let low = 0;
+  let high = Array.from(capped).length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(cut(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return withText(cut(low));
 };
 
 /** Formats a signed money amount, e.g. +$123.45 / -€80.00. */
@@ -210,13 +265,14 @@ export function buildCoachingReadyContent(
     },
   }[locale];
 
+  const body = plain ? truncate(plain, COACHING_BODY_MAX) : copy.fallback;
   return {
     category: NotificationCategory.CoachingReady,
     urgency: 'gentle',
     title: copy.title,
-    body: plain ? truncate(plain, COACHING_BODY_MAX) : copy.fallback,
+    body,
     data: plain
-      ? { ...data, coaching: truncateUtf8(plain, COACHING_DATA_MAX_BYTES) }
+      ? withCoachingWithinBudget(copy.title, body, data, plain)
       : data,
   };
 }

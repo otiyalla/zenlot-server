@@ -6,6 +6,8 @@ import {
   buildJournalReminderContent,
   buildTradeClosedContent,
   formatSignedAmount,
+  PUSH_CONTENT_MAX_BYTES,
+  serializedPushBytes,
   truncateUtf8,
 } from './notification.copy';
 
@@ -82,5 +84,68 @@ describe('Hindi notification copy', () => {
 
   it('never splits a character', () => {
     expect(truncateUtf8('😀😀😀', 9)).toBe('😀…');
+  });
+});
+
+// JSON escaping and the title, body and metadata all count toward the push
+// size, so the cap applies to the whole serialized payload, not just the raw
+// coaching text.
+describe('coaching push payload size', () => {
+  const realData = {
+    category: 'coaching_ready',
+    route: '/trade/3f2b9c4e-8d1a-4b6f-9e2c-7a5d1f0b8c3e',
+    tradeId: '3f2b9c4e-8d1a-4b6f-9e2c-7a5d1f0b8c3e',
+    evaluationId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
+  };
+
+  const build = (coaching: string, locale = 'hi') =>
+    buildCoachingReadyContent('EURUSD', coaching, locale, realData);
+
+  const expectWithinBudget = (c: ReturnType<typeof build>) =>
+    expect(serializedPushBytes(c)).toBeLessThanOrEqual(PUSH_CONTENT_MAX_BYTES);
+
+  it('keeps a normal Hindi reply whole when it fits', () => {
+    const coaching = 'आपने स्टॉप लॉस पहले से तय किया, यह अच्छी बात है।';
+    const c = build(coaching);
+    expect(c.data.coaching).toBe(coaching);
+    expectWithinBudget(c);
+  });
+
+  it('bounds a long Hindi reply', () => {
+    const c = build('स्टॉप लॉस '.repeat(400));
+    expectWithinBudget(c);
+    expect(c.data.coaching.endsWith('…')).toBe(true);
+  });
+
+  it('bounds a reply full of characters that JSON escapes, then Hindi', () => {
+    const coaching = '"\\\u0001'.repeat(300) + 'स्टॉप लॉस '.repeat(150);
+    // Under the raw 2,500-byte cap, but over budget once escaped.
+    expect(Buffer.byteLength(coaching.slice(0, 900), 'utf8')).toBeLessThan(
+      2500,
+    );
+    const c = build(coaching);
+    expectWithinBudget(c);
+    expect(c.data.coaching.endsWith('…')).toBe(true);
+  });
+
+  it('bounds mixed scripts and emoji without splitting a character', () => {
+    const c = build('Risk 😀 रिस्क 🚀 riesgo '.repeat(300));
+    expectWithinBudget(c);
+    expect(c.data.coaching).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it('never changes the identifiers in data', () => {
+    const c = build('"'.repeat(5000));
+    expectWithinBudget(c);
+    expect(c.data.route).toBe(realData.route);
+    expect(c.data.tradeId).toBe(realData.tradeId);
+    expect(c.data.evaluationId).toBe(realData.evaluationId);
+    expect(c.data.category).toBe(realData.category);
+  });
+
+  it('bounds the full message for every language', () => {
+    for (const locale of ['en', 'fr', 'es', 'hi']) {
+      expectWithinBudget(build('"' + 'x\u0002'.repeat(2000), locale));
+    }
   });
 });

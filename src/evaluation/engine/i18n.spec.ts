@@ -16,6 +16,23 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage(null)).toBe('en');
     expect(resolveLanguage(undefined)).toBe('en');
   });
+
+  it('resolves regional tags by their primary subtag, like emails and pushes', () => {
+    expect(resolveLanguage('hi')).toBe('hi');
+    expect(resolveLanguage('hi-IN')).toBe('hi');
+    expect(resolveLanguage('hi_IN')).toBe('hi');
+    expect(resolveLanguage('HI-in')).toBe('hi');
+    expect(resolveLanguage('en-US')).toBe('en');
+    expect(resolveLanguage('fr-CA')).toBe('fr');
+    expect(resolveLanguage('fr_FR')).toBe('fr');
+    expect(resolveLanguage('es-419')).toBe('es');
+    expect(resolveLanguage('es_MX')).toBe('es');
+    // Lookalike three-letter codes and unsupported languages still fall back.
+    expect(resolveLanguage('hin')).toBe('en');
+    expect(resolveLanguage('est')).toBe('en');
+    expect(resolveLanguage('de-DE')).toBe('en');
+    expect(resolveLanguage('')).toBe('en');
+  });
 });
 
 describe('violationMessage', () => {

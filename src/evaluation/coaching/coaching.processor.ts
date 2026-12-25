@@ -5,6 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import {
   BehavioralReport,
   PreTradeEvaluationResult,
+  resolveLanguage,
   TradeVerdict,
 } from '../engine';
 import { EvaluationCoachingService } from './coaching.service';
@@ -130,9 +131,18 @@ export class EvaluationCoachingProcessor extends WorkerHost {
         `Behavioral summary generation returned no content for ${data.reportId}`,
       );
     }
-    await this.prisma.behavioralReport.update({
-      where: { id: data.reportId },
+    // Only fill a report written in the same language as this summary. The
+    // enqueue path always sends the row's own language, so a mismatch means a
+    // stale job (for example, queued before the report's language was stored);
+    // its summary is dropped rather than mixed into another language's report.
+    const { count } = await this.prisma.behavioralReport.updateMany({
+      where: { id: data.reportId, language: resolveLanguage(data.language) },
       data: { aiSummary: summary },
     });
+    if (count === 0) {
+      this.logger.warn(
+        `Behavioral summary for report ${data.reportId} not saved: language mismatch or report gone`,
+      );
+    }
   }
 }

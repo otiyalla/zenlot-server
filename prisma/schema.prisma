@@ -575,6 +575,9 @@ model behavioralReport {
   stats          Json
   topPriority    String?
   aiSummary      String?
+  /// Language the patterns' metrics and aiSummary are written in (en/fr/es/hi).
+  /// Null on reports created before SCRUM-90; those are never reused.
+  language       String?
   generatedAt    DateTime @default(now())
 
   @@index([userId])

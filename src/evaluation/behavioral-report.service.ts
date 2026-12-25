@@ -17,6 +17,7 @@ import {
   computeStats,
   DEFAULT_PERIOD_DAYS,
   EvaluatedTrade,
+  Language,
   ExecutionGrade,
   MIN_EVALUATED_TRADES,
   Outcome,
@@ -24,6 +25,7 @@ import {
   PreTradeChecklist,
   PlanViolation,
   PreTradeEvaluationResult,
+  resolveLanguage,
   SetupDimension,
   SetupQualityScore,
   StopAdjustment,
@@ -71,8 +73,15 @@ export class BehavioralReportService {
     language: string = 'en',
     now: Date = new Date(),
   ): Promise<BehavioralReportContract | InsufficientData> {
+    // Patterns' metrics and the AI summary are stored already localized, so a
+    // report is reused only in the language it was written in. Looking up the
+    // latest report in the requested language (rather than the latest overall)
+    // means switching English → Hindi → English reuses each language's report
+    // instead of calling the AI again. Reports from before the language column
+    // (language null) never match, so they are regenerated once.
+    const reportLanguage = resolveLanguage(language);
     const latest = await this.prisma.behavioralReport.findFirst({
-      where: { userId, periodDays },
+      where: { userId, periodDays, language: reportLanguage },
       orderBy: { generatedAt: 'desc' },
     });
 
@@ -118,7 +127,7 @@ export class BehavioralReportService {
       };
     }
 
-    const row = await this.persist(report);
+    const row = await this.persist(report, resolveLanguage(language));
 
     this.enqueueSummaryIfNeeded(row, language, report);
 
@@ -335,9 +344,13 @@ export class BehavioralReportService {
 
   // ─── Persistence + contract mapping ────────────────────────────────────────
 
-  private async persist(report: BehavioralReport): Promise<behavioralReport> {
+  private async persist(
+    report: BehavioralReport,
+    language: Language,
+  ): Promise<behavioralReport> {
     return this.prisma.behavioralReport.create({
       data: {
+        language,
         userId: report.userId,
         tradesAnalyzed: report.tradesAnalyzed,
         periodDays: report.periodDays,
@@ -362,8 +375,10 @@ export class BehavioralReportService {
   ): void {
     if (row.aiSummary || report.patterns.length === 0) return;
 
+    // The summary must match the language the row's metrics were written in,
+    // so the row's own language wins over the caller's.
     void this.coachingEnqueue
-      .enqueueBehavioralSummary(row.id, report, language)
+      .enqueueBehavioralSummary(row.id, report, row.language ?? language)
       .catch(() => undefined);
   }
 

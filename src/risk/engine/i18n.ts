@@ -9,19 +9,21 @@
  * localized.
  */
 
-export type Language = 'en' | 'fr' | 'es' | 'hi';
+import {
+  resolveSupportedLanguage,
+  SupportedLanguage,
+} from '../../utils/locale.util';
 
-const SUPPORTED_LANGUAGES: Language[] = ['en', 'fr', 'es', 'hi'];
-const DEFAULT_LANGUAGE: Language = 'en';
+export type Language = SupportedLanguage;
 
-/** Normalizes an arbitrary language string to a supported Language (fallback en). */
+/**
+ * Normalizes an arbitrary language tag to a supported Language (fallback en).
+ * Delegates to the shared primary-subtag resolver so regional tags such as
+ * 'hi-IN', 'fr_CA' or 'es-419' resolve the same way here as in emails and
+ * push notifications.
+ */
 export function resolveLanguage(language: string | null | undefined): Language {
-  const normalized = String(language ?? '')
-    .trim()
-    .toLowerCase();
-  return (SUPPORTED_LANGUAGES as string[]).includes(normalized)
-    ? (normalized as Language)
-    : DEFAULT_LANGUAGE;
+  return resolveSupportedLanguage(language);
 }
 
 /** Plain-language governance check labels, keyed by the stable `rule` id. */
@@ -73,7 +75,7 @@ const GOVERNANCE_MESSAGES: Record<Language, Record<string, string>> = {
 export function governanceMessage(rule: string, language: Language): string {
   return (
     GOVERNANCE_MESSAGES[language]?.[rule] ??
-    GOVERNANCE_MESSAGES[DEFAULT_LANGUAGE][rule] ??
+    GOVERNANCE_MESSAGES.en[rule] ??
     rule
   );
 }
