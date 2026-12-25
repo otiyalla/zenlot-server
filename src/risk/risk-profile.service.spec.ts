@@ -39,6 +39,7 @@ describe('RiskProfileService', () => {
   let reconcileBreachFlags: jest.Mock;
   let transaction: jest.Mock;
   let queryRaw: jest.Mock;
+  let findUnique: jest.Mock;
 
   const firstUpsertArg = (): UpsertArg => {
     const calls = upsert.mock.calls as unknown as [UpsertArg][];
@@ -54,7 +55,8 @@ describe('RiskProfileService', () => {
     // The tx client the service operates on; getProfile uses the bare prisma
     // client, updateProfile runs inside $transaction with this same shape.
     queryRaw = jest.fn().mockResolvedValue([{ accountCurrency: CURRENCY }]);
-    const tx = { riskProfile: { upsert }, $queryRaw: queryRaw };
+    findUnique = jest.fn().mockResolvedValue({ accountBalance: 10250.5 });
+    const tx = { riskProfile: { upsert, findUnique }, $queryRaw: queryRaw };
     transaction = jest.fn((cb: (client: typeof tx) => unknown) => cb(tx));
 
     const module: TestingModule = await Test.createTestingModule({
@@ -193,6 +195,74 @@ describe('RiskProfileService', () => {
       expect(auditEntry).not.toHaveProperty(
         'changes.updated.expectedAccountCurrency',
       );
+    });
+
+    it('rejects a balance draft when a trade settled after it was started', async () => {
+      await expect(
+        service.updateProfile(
+          USER_ID,
+          {
+            accountBalance: 10000,
+            expectedAccountCurrency: CURRENCY,
+            expectedAccountBalance: 10000,
+          },
+          CURRENCY,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: 'ACCOUNT_BALANCE_CHANGED' },
+      });
+      expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        findUnique.mock.invocationCallOrder[0],
+      );
+      expect(upsert).not.toHaveBeenCalled();
+      expect(setManualBalance).not.toHaveBeenCalled();
+    });
+
+    it('accepts a reconciliation started from the saved balance', async () => {
+      await service.updateProfile(
+        USER_ID,
+        {
+          accountBalance: 9000,
+          expectedAccountCurrency: CURRENCY,
+          expectedAccountBalance: 10250.5,
+        },
+        CURRENCY,
+      );
+      expect(firstUpsertArg().update).toMatchObject({ accountBalance: 9000 });
+      expect(firstUpsertArg().update).not.toHaveProperty(
+        'expectedAccountBalance',
+      );
+    });
+
+    describe('when RISK_BALANCE_PRECONDITION_REQUIRED is on', () => {
+      const previous = process.env.RISK_BALANCE_PRECONDITION_REQUIRED;
+      beforeEach(() => {
+        process.env.RISK_BALANCE_PRECONDITION_REQUIRED = 'true';
+      });
+      afterEach(() => {
+        if (previous === undefined) {
+          delete process.env.RISK_BALANCE_PRECONDITION_REQUIRED;
+        } else {
+          process.env.RISK_BALANCE_PRECONDITION_REQUIRED = previous;
+        }
+      });
+
+      it('rejects a balance that does not say which currency it is in', async () => {
+        await expect(
+          service.updateProfile(USER_ID, { accountBalance: 10000 }, CURRENCY),
+        ).rejects.toMatchObject({
+          status: 428,
+          response: { code: 'ACCOUNT_CURRENCY_PRECONDITION_REQUIRED' },
+        });
+        expect(upsert).not.toHaveBeenCalled();
+      });
+
+      it('still accepts governance-only edits', async () => {
+        await expect(
+          service.updateProfile(USER_ID, { maxOpenTrades: 4 }, CURRENCY),
+        ).resolves.toBeDefined();
+      });
     });
 
     it('does not require a balance precondition for governance-only edits', async () => {

@@ -45,6 +45,32 @@ export interface RiskCalculationView {
   rewardToRisk: number | null;
 }
 
+/**
+ * Risk figures for a position that is already open. Balance-derived sizing
+ * advice is left out: it has no meaning once the lot is held, and the balance
+ * may be in another currency. `capitalExposurePct` is null when the trade's
+ * currency could not be converted to the balance currency.
+ */
+export type ActiveTradeRiskView = Omit<
+  RiskCalculationView,
+  | 'capitalExposurePct'
+  | 'maxCapitalExposure'
+  | 'lotSize'
+  | 'recommendedLotSizeRounded'
+> & { capitalExposurePct: number | null };
+
+/** Trades logged before the risk engine have neither exposure figure. A null
+ * percentage alone means it could not be verified, not that it is untracked. */
+export function isRiskTracked(trade: {
+  capitalExposure?: number | null;
+  capitalExposurePct?: number | null;
+}): boolean {
+  return (
+    typeof trade.capitalExposurePct === 'number' ||
+    typeof trade.capitalExposure === 'number'
+  );
+}
+
 export function toRiskCalculationView(
   calc: RiskCalculation,
   exchangeRate: number,

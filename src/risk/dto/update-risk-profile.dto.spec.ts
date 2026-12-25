@@ -80,3 +80,26 @@ describe('UpdateRiskProfileDto — expectedAccountCurrency', () => {
     },
   );
 });
+
+describe('UpdateRiskProfileDto — expectedAccountBalance', () => {
+  it.each([0, 2005.45, -12.5])(
+    'accepts the saved balance %p',
+    async (saved) => {
+      expect(
+        await validateDto({
+          accountBalance: 100,
+          expectedAccountBalance: saved,
+        }),
+      ).toHaveLength(0);
+    },
+  );
+
+  it('rejects a value that is not a number', async () => {
+    await expect(
+      constraintsFor(
+        { accountBalance: 100, expectedAccountBalance: 'abc' },
+        'expectedAccountBalance',
+      ),
+    ).resolves.toHaveProperty('isNumber');
+  });
+});

@@ -985,6 +985,52 @@ describe('TradeLogService.applyStopAdjustment', () => {
   );
 
   it.each([
+    ['is unverified after this adjustment', 0.5],
+    ['was already unverified', null],
+  ])(
+    'saves the stop and recomputed amounts when the percentage %s',
+    async (_case, storedPct) => {
+      const { service, tradeUpdate, calculateActiveTrade } = makeService({
+        findFirst: jest.fn().mockResolvedValue({
+          ...openTrade,
+          symbol: 'EURUSD',
+          entry: 1.1,
+          lot: 0.27,
+          accountCurrency: 'INR',
+          capitalExposure: 5000,
+          capitalExposurePct: storedPct,
+        }),
+        calculateActiveTrade: jest.fn().mockResolvedValue({
+          actualCapitalExposure: 8291.7,
+          capitalExposurePct: null,
+          rewardPips: null,
+          pipValue: 830,
+          stopPrice: 1.0963,
+          stopDistancePips: 37,
+          targetPrice: null,
+          lotSizeRounded: 0.27,
+          exchangeRate: 83,
+        }),
+      });
+
+      await service.applyStopAdjustment('u1', 't1', 1.0963, 'tighten');
+
+      expect(calculateActiveTrade).toHaveBeenCalledWith(
+        'u1',
+        'INR',
+        expect.objectContaining({ stopPrice: 1.0963, lot: 0.27 }),
+      );
+      const data = dataOf(tradeUpdate);
+      expect(data).toMatchObject({
+        capitalExposure: 8291.7,
+        capitalExposurePct: null,
+        stopLoss: { value: 1.0963, pips: 37 },
+      });
+      expect(data).not.toHaveProperty('accountCurrency');
+    },
+  );
+
+  it.each([
     ['buy', 1.105, 1.12],
     ['sell', 1.095, 1.08],
   ] as const)(

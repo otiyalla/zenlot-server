@@ -2,6 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { PrismaClient } from '../../prisma/generated/prisma/client';
+import type { AuditService } from '../audit/audit.service';
+import type { PrismaService } from '../prisma/prisma.service';
+import type { DrawdownService } from './drawdown.service';
+import { RiskProfileService } from './risk-profile.service';
 import {
   assertAccountCurrencyMatches,
   assertNoMonetaryHistory,
@@ -35,7 +39,19 @@ describeWithDatabase('Account currency integrity (PostgreSQL)', () => {
       );
       CREATE TABLE ${schema}."trade" ("userId" TEXT NOT NULL);
       CREATE TABLE ${schema}."riskProfile" (
-        "userId" TEXT PRIMARY KEY, "accountBalance" NUMERIC NOT NULL
+        "userId" TEXT PRIMARY KEY, "accountBalance" NUMERIC NOT NULL,
+        "maxRiskPerTradePct" FLOAT NOT NULL DEFAULT 1,
+        "maxPortfolioExposurePct" FLOAT NOT NULL DEFAULT 3,
+        "maxDailyDrawdownPct" FLOAT NOT NULL DEFAULT 5,
+        "maxWeeklyDrawdownPct" FLOAT NOT NULL DEFAULT 8,
+        "maxMonthlyDrawdownPct" FLOAT NOT NULL DEFAULT 10,
+        "maxOpenTrades" INT NOT NULL DEFAULT 5,
+        "maxCorrelatedExposure" FLOAT NOT NULL DEFAULT 6,
+        "lastBalanceSetAt" TIMESTAMP NOT NULL DEFAULT now(),
+        "lastBalanceSource" TEXT NOT NULL DEFAULT 'manual',
+        "overrideMode" TEXT NOT NULL DEFAULT 'simple',
+        "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
+        "updatedAt" TIMESTAMP NOT NULL DEFAULT now()
       );
       CREATE TABLE ${schema}."drawdownState" (
         "userId" TEXT PRIMARY KEY, "accountBalance" NUMERIC NOT NULL,
@@ -44,11 +60,14 @@ describeWithDatabase('Account currency integrity (PostgreSQL)', () => {
       );
     `);
     prisma = new PrismaClient({
-      adapter: new PrismaPg({
-        connectionString: databaseUrl,
-        max: 4,
-        options: `-c search_path=${schemaName}`,
-      }),
+      adapter: new PrismaPg(
+        {
+          connectionString: databaseUrl,
+          max: 4,
+          options: `-c search_path=${schemaName}`,
+        },
+        { schema: schemaName },
+      ),
     });
   });
 
@@ -169,4 +188,85 @@ describeWithDatabase('Account currency integrity (PostgreSQL)', () => {
       expect(rows).toEqual([{ accountCurrency: 'USD' }]);
     },
   );
+
+  describe('balance edits from two sessions', () => {
+    const makeService = () =>
+      new RiskProfileService(
+        prisma as unknown as PrismaService,
+        { log: () => Promise.resolve() } as unknown as AuditService,
+        {
+          setManualBalance: () => Promise.resolve(),
+        } as unknown as DrawdownService,
+      );
+    const savedBalance = async () => {
+      const [row] = await prisma.$queryRaw<{ balance: number }[]>`
+        SELECT "accountBalance"::float8 AS "balance" FROM "riskProfile"
+      `;
+      return row.balance;
+    };
+
+    beforeEach(async () => {
+      await prisma.$executeRaw`INSERT INTO "riskProfile" VALUES (${userId}, 0)`;
+    });
+
+    it('rejects an amount when another session switches currency between GET and PUT', async () => {
+      const service = makeService();
+      const shown = await service.getProfile(userId);
+
+      await prisma.$transaction(async (tx) => {
+        await lockAccountCurrency(tx, userId);
+        await assertNoMonetaryHistory(tx, userId);
+        await tx.$executeRaw`UPDATE "user" SET "accountCurrency" = 'EUR' WHERE "id" = ${userId}`;
+      });
+
+      // The PUT authenticates after the switch, so its own currency is EUR.
+      await expect(
+        service.updateProfile(
+          userId,
+          {
+            accountBalance: 10000,
+            expectedAccountCurrency: shown.accountCurrency,
+            expectedAccountBalance: shown.accountBalance,
+          },
+          'EUR',
+        ),
+      ).rejects.toMatchObject({
+        response: { code: 'ACCOUNT_CURRENCY_CHANGED' },
+      });
+      expect(await savedBalance()).toBe(0);
+    });
+
+    it('keeps profit from a trade that settles while the balance edit waits', async () => {
+      const service = makeService();
+      const shown = await service.getProfile(userId);
+      const settlementHasLock = deferred();
+      const allowSettlement = deferred();
+      const settlement = prisma.$transaction(async (tx) => {
+        await lockAccountCurrency(tx, userId);
+        settlementHasLock.release();
+        await allowSettlement.done;
+        await tx.$executeRaw`UPDATE "riskProfile" SET "accountBalance" = "accountBalance" + 250.5`;
+      });
+      await settlementHasLock.done;
+
+      const edit = expect(
+        service.updateProfile(
+          userId,
+          {
+            accountBalance: 100,
+            expectedAccountCurrency: 'USD',
+            expectedAccountBalance: shown.accountBalance,
+          },
+          'USD',
+        ),
+      ).rejects.toMatchObject({
+        response: { code: 'ACCOUNT_BALANCE_CHANGED' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      allowSettlement.release();
+      await settlement;
+      await edit;
+      expect(await savedBalance()).toBe(250.5);
+    });
+  });
 });

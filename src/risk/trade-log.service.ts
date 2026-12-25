@@ -15,7 +15,7 @@ import { RateResolverService } from './rate-resolver.service';
 import { DrawdownService } from './drawdown.service';
 import { RiskProfileService } from './risk-profile.service';
 import { calculatePnL, calculateRMultiple } from './engine';
-import { executionToDirection } from './risk.mapper';
+import { executionToDirection, isRiskTracked } from './risk.mapper';
 import { LogTradeDto } from './dto/log-trade.dto';
 import {
   COACHING_QUEUE,
@@ -452,7 +452,7 @@ export class TradeLogService {
     });
 
     let riskPatch: Prisma.tradeUpdateInput = {};
-    if (typeof existing.capitalExposurePct === 'number') {
+    if (isRiskTracked(existing)) {
       const calculation =
         await this.riskCalculationService.calculateActiveTrade(
           userId,

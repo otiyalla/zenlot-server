@@ -104,6 +104,17 @@ export class UpdateRiskProfileDto {
   })
   expectedAccountCurrency?: string;
 
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsNumber()
+  @ApiPropertyOptional({
+    type: Number,
+    description:
+      'Saved balance shown when the balance draft was started, from GET ' +
+      '/risk/profile. When supplied with accountBalance, the write is rejected ' +
+      'if the saved balance has moved since, for example because a trade closed.',
+  })
+  expectedAccountBalance?: number;
+
   @IsOptional()
   @IsIn(['simple', 'detailed'])
   @ApiPropertyOptional({

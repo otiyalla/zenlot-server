@@ -13,16 +13,44 @@ returns 409 `ACCOUNT_CURRENCY_CHANGED`; refresh before retrying. Clients should
 send `expectedAccountCurrency` with `accountBalance`, using the currency from
 the risk profile when the balance draft was entered. This prevents stale forms
 from writing a balance after the user switched currency on another device.
-The field is optional for older clients, which retain only the request-time
-currency check.
+Clients should also send `expectedAccountBalance`, the saved balance shown when
+the draft was started. If a trade has settled since, the write returns 409
+`ACCOUNT_BALANCE_CHANGED` instead of erasing its P&L. After either 409, refresh
+and have the user enter or confirm the amount again; never retry automatically
+or without the preconditions. Edits to other risk settings should send neither
+`accountBalance` nor the preconditions.
 
 Older accounts can already have open exposure recorded under a different
-denomination. Rather than reporting a mixed amount as one currency, the
+denomination. Editing the stop or size of such a trade keeps its amounts in the
+opening currency and converts the current balance to that currency for the
+exposure percentage. If no conversion rate is available, or the balance is
+zero, the edit is still saved and `capitalExposurePct` is stored as null, which
+means unverified. Rather than reporting a mixed amount as one currency, the
 portfolio and prospective sizing return 409 `PORTFOLIO_CURRENCY_MISMATCH`.
 This change does not retroactively convert balances, settled P&L, or trades.
 Any historical correction needs an explicit reconciliation with the original
 denomination and conversion basis; do not change the currency in the database
 as a shortcut.
+
+## Rollout
+
+1. The migration `20261214172400_trade_balance_review` adds
+   `trade.balanceReviewRequired` (`NOT NULL DEFAULT false`). It only adds a
+   column, so the running version keeps working. Apply it before starting this
+   version, and confirm the column exists in staging before going further.
+2. Deploy this API before an app build that sends the preconditions. An older
+   API rejects the new fields.
+3. Installed app versions that do not send `expectedAccountCurrency` keep
+   working and retain only the request-time currency check, so the stale-draft
+   race stays open for them. Each such balance write logs the warning
+   `Balance written without expectedAccountCurrency`.
+4. Once those warnings are rare enough, set
+   `RISK_BALANCE_PRECONDITION_REQUIRED=true`. A balance write without the field
+   then returns 428 `ACCOUNT_CURRENCY_PRECONDITION_REQUIRED`. Older versions
+   show their generic save error, so ask users to update first. Unset the
+   variable to go back.
+
+## Tests
 
 Run the concurrency tests against a disposable local PostgreSQL database:
 

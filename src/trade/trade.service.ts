@@ -13,6 +13,7 @@ import { SearchTradeDto } from './dto/search-trade.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, trade } from '../../prisma/generated/prisma/client';
 import { RiskCalculationService } from '../risk/risk-calculation.service';
+import { isRiskTracked } from '../risk/risk.mapper';
 import { SETTLED_STATUSES, TradeLogService } from '../risk/trade-log.service';
 
 /**
@@ -296,7 +297,7 @@ export class TradeService {
   ) {
     const existing = await this.findOneForUser(id, userId);
     const preservePlannedRr =
-      existing.status === 'open' && existing.capitalExposurePct !== null;
+      existing.status === 'open' && isRiskTracked(existing);
 
     // An open trade moving to a PnL-settling status (closed_in_profit/
     // closed_in_loss/reached_tp/reached_sl) is a realized close. Delegate to the
@@ -356,7 +357,7 @@ export class TradeService {
    *  - the trade is not (or is no longer) `open` — the snapshot only reads open
    *    trades, so a closed trade's exposure is historical;
    *  - no exposure-affecting field changed;
-   *  - the trade predates the risk engine (`capitalExposurePct` is null) and so
+   *  - the trade predates the risk engine (it has no exposure figures) and so
    *    never contributed to exposure;
    *
    * Tracked trades fail the edit if recomputation fails. Persisting the primary
@@ -387,7 +388,7 @@ export class TradeService {
     const symbol = dto.symbol ?? existing.symbol;
     const targetPrice = rawTarget > 0 ? rawTarget : undefined;
 
-    if (existing.capitalExposurePct === null) {
+    if (!isRiskTracked(existing)) {
       if (GEOMETRY_AFFECTING_FIELDS.some((field) => dto[field] !== undefined)) {
         this.riskCalculation.validateActiveTradeGeometry({
           symbol,

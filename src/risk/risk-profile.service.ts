@@ -1,4 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -99,7 +105,11 @@ export class RiskProfileService {
     ipAddress?: string,
     userAgent?: string,
   ): Promise<RiskProfileResponse> {
-    const { expectedAccountCurrency, ...updatedFields } = dto;
+    const {
+      expectedAccountCurrency,
+      expectedAccountBalance,
+      ...updatedFields
+    } = dto;
     const data: RiskProfileScalarPatch = {};
 
     if (dto.maxRiskPerTradePct !== undefined)
@@ -121,6 +131,9 @@ export class RiskProfileService {
       data.accountBalance = roundCurrency(dto.accountBalance as number);
       data.lastBalanceSetAt = new Date();
       data.lastBalanceSource = 'manual';
+      if (expectedAccountCurrency === undefined) {
+        this.handleMissingCurrencyPrecondition(userId, userAgent);
+      }
     }
 
     // Circuit-breaker breaches are sticky until the period reset, so changing a
@@ -150,6 +163,9 @@ export class RiskProfileService {
             current.accountCurrency,
             expectedAccountCurrency,
           );
+        }
+        if (expectedAccountBalance !== undefined) {
+          await this.assertBalanceUnchanged(tx, userId, expectedAccountBalance);
         }
       }
       const updated = await tx.riskProfile.upsert({
@@ -195,5 +211,50 @@ export class RiskProfileService {
 
     const { user, ...row } = profile;
     return toRiskProfileResponse(row, user.accountCurrency);
+  }
+
+  /**
+   * Installed app versions from before the precondition existed can't say which
+   * currency a balance was typed in. They keep working, with a warning so their
+   * remaining use can be measured, until RISK_BALANCE_PRECONDITION_REQUIRED is
+   * turned on (see docs/RISK_ACCOUNT_CURRENCY.md).
+   */
+  private handleMissingCurrencyPrecondition(
+    userId: string,
+    userAgent?: string,
+  ): void {
+    if (process.env.RISK_BALANCE_PRECONDITION_REQUIRED === 'true') {
+      throw new HttpException(
+        {
+          code: 'ACCOUNT_CURRENCY_PRECONDITION_REQUIRED',
+          message: 'Update Zenlot to change your account balance.',
+        },
+        HttpStatus.PRECONDITION_REQUIRED,
+      );
+    }
+    this.logger.warn(
+      `Balance written without expectedAccountCurrency (user ${userId}, ${userAgent ?? 'unknown client'})`,
+    );
+  }
+
+  /** Settlement takes the same user lock, so a trade that closed after the
+   * draft was started is always visible here. */
+  private async assertBalanceUnchanged(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    expectedBalance: number,
+  ): Promise<void> {
+    const saved = await tx.riskProfile.findUnique({
+      where: { userId },
+      select: { accountBalance: true },
+    });
+    const savedBalance = roundCurrency(toNumber(saved?.accountBalance ?? 0));
+    if (savedBalance !== roundCurrency(expectedBalance)) {
+      throw new ConflictException({
+        code: 'ACCOUNT_BALANCE_CHANGED',
+        message:
+          'Your account balance changed. Refresh and check the amount before saving.',
+      });
+    }
   }
 }

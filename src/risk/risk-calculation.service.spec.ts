@@ -48,12 +48,15 @@ const neutralDrawdown: DrawdownState = {
 
 function makeService(overrides?: {
   resolveExchangeRate?: jest.Mock;
+  resolveCurrencyRate?: jest.Mock;
   getProfile?: jest.Mock;
   getSnapshot?: jest.Mock;
   getState?: jest.Mock;
 }) {
   const resolveExchangeRate =
     overrides?.resolveExchangeRate ?? jest.fn().mockResolvedValue(1);
+  const resolveCurrencyRate =
+    overrides?.resolveCurrencyRate ?? jest.fn().mockResolvedValue(1);
   const getProfile =
     overrides?.getProfile ?? jest.fn().mockResolvedValue(profile);
   const getSnapshot =
@@ -62,12 +65,22 @@ function makeService(overrides?: {
     overrides?.getState ?? jest.fn().mockResolvedValue(neutralDrawdown);
 
   const service = new RiskCalculationService(
-    { resolveExchangeRate } as unknown as RateResolverService,
+    {
+      resolveExchangeRate,
+      resolveCurrencyRate,
+    } as unknown as RateResolverService,
     { getProfile } as unknown as RiskProfileService,
     { getSnapshot } as unknown as PortfolioService,
     { getState } as unknown as DrawdownService,
   );
-  return { service, resolveExchangeRate, getProfile, getSnapshot, getState };
+  return {
+    service,
+    resolveExchangeRate,
+    resolveCurrencyRate,
+    getProfile,
+    getSnapshot,
+    getState,
+  };
 }
 
 // 37-pip stop → floor-rounded lot 0.27 → ~0.999% exposure.
@@ -263,6 +276,79 @@ describe('RiskCalculationService.calculateActiveTrade', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     },
   );
+});
+
+describe('RiskCalculationService.calculateActiveTrade in another currency', () => {
+  // An INR trade on an account whose balance is 10,000 USD.
+  const inrTrade = { ...subLimitTrade, lot: 0.27 };
+  const usdToInr = 83;
+  const resolveExchangeRate = () => jest.fn().mockResolvedValue(usdToInr);
+
+  it('converts the balance before working out the exposure percentage', async () => {
+    const resolveCurrencyRate = jest.fn().mockResolvedValue(usdToInr);
+    const { service } = makeService({
+      resolveExchangeRate: resolveExchangeRate(),
+      resolveCurrencyRate,
+    });
+
+    const result = await service.calculateActiveTrade('u1', 'INR', inrTrade);
+
+    expect(resolveCurrencyRate).toHaveBeenCalledWith('USD', 'INR');
+    // The amount stays in the trade's own currency.
+    expect(result.actualCapitalExposure).toBeCloseTo(8291.7, 4);
+    expect(result.capitalExposurePct).toBeCloseTo(0.999, 6);
+  });
+
+  it.each([
+    ['the conversion rate is unavailable', 10000],
+    ['the current balance is zero', 0],
+  ])('reports no percentage when %s', async (_reason, accountBalance) => {
+    const { service } = makeService({
+      resolveExchangeRate: resolveExchangeRate(),
+      resolveCurrencyRate: jest.fn().mockRejectedValue(new Error('no rate')),
+      getProfile: jest.fn().mockResolvedValue({ ...profile, accountBalance }),
+    });
+
+    const result = await service.calculateActiveTrade('u1', 'INR', inrTrade);
+
+    expect(result.actualCapitalExposure).toBeCloseTo(8291.7, 4);
+    expect(result.capitalExposurePct).toBeNull();
+    expect(result.lotSizeRounded).toBeCloseTo(0.27, 6);
+  });
+
+  it('still reports 0% for a profit-lock stop without a conversion rate', async () => {
+    const { service } = makeService({
+      resolveExchangeRate: resolveExchangeRate(),
+      resolveCurrencyRate: jest.fn().mockRejectedValue(new Error('no rate')),
+    });
+
+    await expect(
+      service.calculateActiveTrade('u1', 'INR', {
+        ...inrTrade,
+        stopPrice: 1.105,
+      }),
+    ).resolves.toMatchObject({
+      actualCapitalExposure: 0,
+      capitalExposurePct: 0,
+    });
+  });
+
+  it('does not size an unknown lot from an unconverted balance', async () => {
+    const { service } = makeService({
+      resolveExchangeRate: resolveExchangeRate(),
+      resolveCurrencyRate: jest.fn().mockRejectedValue(new Error('no rate')),
+    });
+
+    await expect(
+      service.calculateActiveTrade('u1', 'INR', subLimitTrade),
+    ).rejects.toThrow('no rate');
+  });
+
+  it('does not convert when only the letter case differs', async () => {
+    const { service, resolveCurrencyRate } = makeService();
+    await service.calculateActiveTrade('u1', 'usd', inrTrade);
+    expect(resolveCurrencyRate).not.toHaveBeenCalled();
+  });
 });
 
 describe('RiskCalculationService.validateActiveTradeGeometry', () => {
