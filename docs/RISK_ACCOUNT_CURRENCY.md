@@ -40,15 +40,17 @@ as a shortcut.
    version, and confirm the column exists in staging before going further.
 2. Deploy this API before an app build that sends the preconditions. An older
    API rejects the new fields.
-3. Installed app versions that do not send `expectedAccountCurrency` keep
-   working and retain only the request-time currency check, so the stale-draft
-   race stays open for them. Each such balance write logs the warning
-   `Balance written without expectedAccountCurrency`.
-4. Once those warnings are rare enough, set
-   `RISK_BALANCE_PRECONDITION_REQUIRED=true`. A balance write without the field
-   then returns 428 `ACCOUNT_CURRENCY_PRECONDITION_REQUIRED`. Older versions
-   show their generic save error, so ask users to update first. Unset the
-   variable to go back.
+3. Installed app versions that omit `expectedAccountCurrency` or
+   `expectedAccountBalance` keep working, but each omitted field leaves its
+   check out: a stale-currency draft, or the P&L of a trade that just settled,
+   is not caught. Each such balance write logs a warning starting with
+   `Balance written without` and naming the missing fields.
+4. Once warnings for **both** fields are rare enough, set
+   `RISK_BALANCE_PRECONDITION_REQUIRED=true`. A balance write missing either
+   field then returns 428 `ACCOUNT_BALANCE_PRECONDITION_REQUIRED`. A saved
+   balance of zero is a valid `expectedAccountBalance`. Older versions show
+   their generic save error, so ask users to update first. Unset the variable
+   to go back.
 
 ## Tests
 

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { RiskProfileService } from './risk-profile.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -235,6 +236,32 @@ describe('RiskProfileService', () => {
       );
     });
 
+    it.each([
+      [{}, 'without expectedAccountCurrency and expectedAccountBalance'],
+      [{ expectedAccountCurrency: CURRENCY }, 'without expectedAccountBalance'],
+      [{ expectedAccountBalance: 10250.5 }, 'without expectedAccountCurrency'],
+    ])(
+      'saves and logs an older client balance sent with only %j',
+      async (sent, message) => {
+        const warn = jest
+          .spyOn(Logger.prototype, 'warn')
+          .mockImplementation(() => undefined);
+        try {
+          await service.updateProfile(
+            USER_ID,
+            { accountBalance: 10000, ...sent },
+            CURRENCY,
+          );
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(`${message} (`),
+          );
+          expect(upsert).toHaveBeenCalledTimes(1);
+        } finally {
+          warn.mockRestore();
+        }
+      },
+    );
+
     describe('when RISK_BALANCE_PRECONDITION_REQUIRED is on', () => {
       const previous = process.env.RISK_BALANCE_PRECONDITION_REQUIRED;
       beforeEach(() => {
@@ -248,14 +275,39 @@ describe('RiskProfileService', () => {
         }
       });
 
-      it('rejects a balance that does not say which currency it is in', async () => {
+      it.each([
+        ['either precondition', {}],
+        ['the saved balance', { expectedAccountCurrency: CURRENCY }],
+        ['the currency', { expectedAccountBalance: 10250.5 }],
+      ])('rejects a balance sent without %s', async (_missing, sent) => {
         await expect(
-          service.updateProfile(USER_ID, { accountBalance: 10000 }, CURRENCY),
+          service.updateProfile(
+            USER_ID,
+            { accountBalance: 10000, ...sent },
+            CURRENCY,
+          ),
         ).rejects.toMatchObject({
           status: 428,
-          response: { code: 'ACCOUNT_CURRENCY_PRECONDITION_REQUIRED' },
+          response: { code: 'ACCOUNT_BALANCE_PRECONDITION_REQUIRED' },
         });
+        expect(transaction).not.toHaveBeenCalled();
         expect(upsert).not.toHaveBeenCalled();
+      });
+
+      it('accepts zero as the saved balance', async () => {
+        findUnique.mockResolvedValueOnce({ accountBalance: 0 });
+        await service.updateProfile(
+          USER_ID,
+          {
+            accountBalance: 10000,
+            expectedAccountCurrency: CURRENCY,
+            expectedAccountBalance: 0,
+          },
+          CURRENCY,
+        );
+        expect(firstUpsertArg().update).toMatchObject({
+          accountBalance: 10000,
+        });
       });
 
       it('still accepts governance-only edits', async () => {

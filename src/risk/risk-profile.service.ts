@@ -131,8 +131,14 @@ export class RiskProfileService {
       data.accountBalance = roundCurrency(dto.accountBalance as number);
       data.lastBalanceSetAt = new Date();
       data.lastBalanceSource = 'manual';
-      if (expectedAccountCurrency === undefined) {
-        this.handleMissingCurrencyPrecondition(userId, userAgent);
+      const missing = Object.entries({
+        expectedAccountCurrency,
+        expectedAccountBalance,
+      })
+        .filter(([, value]) => value === undefined)
+        .map(([field]) => field);
+      if (missing.length > 0) {
+        this.handleMissingBalancePreconditions(missing, userId, userAgent);
       }
     }
 
@@ -214,26 +220,28 @@ export class RiskProfileService {
   }
 
   /**
-   * Installed app versions from before the precondition existed can't say which
-   * currency a balance was typed in. They keep working, with a warning so their
-   * remaining use can be measured, until RISK_BALANCE_PRECONDITION_REQUIRED is
-   * turned on (see docs/RISK_ACCOUNT_CURRENCY.md).
+   * Installed app versions from before the preconditions existed can't say
+   * which currency a balance was typed in, or which saved balance it replaces.
+   * They keep working, with a warning so their remaining use can be measured,
+   * until RISK_BALANCE_PRECONDITION_REQUIRED is turned on (see
+   * docs/RISK_ACCOUNT_CURRENCY.md). Then both are required.
    */
-  private handleMissingCurrencyPrecondition(
+  private handleMissingBalancePreconditions(
+    missing: string[],
     userId: string,
     userAgent?: string,
   ): void {
     if (process.env.RISK_BALANCE_PRECONDITION_REQUIRED === 'true') {
       throw new HttpException(
         {
-          code: 'ACCOUNT_CURRENCY_PRECONDITION_REQUIRED',
+          code: 'ACCOUNT_BALANCE_PRECONDITION_REQUIRED',
           message: 'Update Zenlot to change your account balance.',
         },
         HttpStatus.PRECONDITION_REQUIRED,
       );
     }
     this.logger.warn(
-      `Balance written without expectedAccountCurrency (user ${userId}, ${userAgent ?? 'unknown client'})`,
+      `Balance written without ${missing.join(' and ')} (user ${userId}, ${userAgent ?? 'unknown client'})`,
     );
   }
 

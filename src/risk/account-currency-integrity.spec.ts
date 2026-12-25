@@ -236,6 +236,40 @@ describeWithDatabase('Account currency integrity (PostgreSQL)', () => {
       expect(await savedBalance()).toBe(0);
     });
 
+    it('strict mode does not let a currency-only edit replace settled profit', async () => {
+      const previous = process.env.RISK_BALANCE_PRECONDITION_REQUIRED;
+      process.env.RISK_BALANCE_PRECONDITION_REQUIRED = 'true';
+      const settlementHasLock = deferred();
+      const allowSettlement = deferred();
+      const settlement = prisma.$transaction(async (tx) => {
+        await lockAccountCurrency(tx, userId);
+        settlementHasLock.release();
+        await allowSettlement.done;
+        await tx.$executeRaw`UPDATE "riskProfile" SET "accountBalance" = "accountBalance" + 250.5`;
+      });
+      try {
+        await settlementHasLock.done;
+        await expect(
+          makeService().updateProfile(
+            userId,
+            { accountBalance: 100, expectedAccountCurrency: 'USD' },
+            'USD',
+          ),
+        ).rejects.toMatchObject({
+          response: { code: 'ACCOUNT_BALANCE_PRECONDITION_REQUIRED' },
+        });
+      } finally {
+        allowSettlement.release();
+        await settlement;
+        if (previous === undefined) {
+          delete process.env.RISK_BALANCE_PRECONDITION_REQUIRED;
+        } else {
+          process.env.RISK_BALANCE_PRECONDITION_REQUIRED = previous;
+        }
+      }
+      expect(await savedBalance()).toBe(250.5);
+    });
+
     it('keeps profit from a trade that settles while the balance edit waits', async () => {
       const service = makeService();
       const shown = await service.getProfile(userId);
