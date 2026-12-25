@@ -8,6 +8,7 @@ import {
 import {
   EconomicCalendarSource,
   EmptyEconomicCalendarSource,
+  SourceCoverage,
 } from './economic-calendar.source';
 import { EconomicEvent } from './economic-event.interface';
 
@@ -28,10 +29,11 @@ function event(overrides: Partial<EconomicEvent> = {}): EconomicEvent {
 function sourceWith(
   events: EconomicEvent[],
   attribution = ['Source: U.S. Bureau of Labor Statistics'],
-  covered: { from: Date; to: Date; updatedAt: Date | null } | null = {
+  covered: SourceCoverage | null = {
     from: new Date('2026-01-01T00:00:00Z'),
     to: new Date('2028-01-01T00:00:00Z'),
     updatedAt: new Date('2026-12-20T00:00:00Z'),
+    expiresAt: null,
   },
 ): EconomicCalendarSource & { listEvents: jest.Mock } {
   return {
@@ -58,6 +60,7 @@ describe('CalendarService', () => {
         from: null,
         to: null,
         updatedAt: null,
+        expiresAt: null,
       },
     });
   });
@@ -71,6 +74,7 @@ describe('CalendarService', () => {
       from: FROM,
       to: TO,
       updatedAt: '2026-12-20T00:00:00.000Z',
+      expiresAt: null,
     });
   });
 
@@ -176,6 +180,7 @@ describe('coverageFor', () => {
           from: new Date('2026-01-01T00:00:00Z'),
           to: new Date('2026-12-15T00:00:00Z'),
           updatedAt: null,
+          expiresAt: null,
         },
         from,
         to,
@@ -185,6 +190,7 @@ describe('coverageFor', () => {
       from: FROM,
       to: '2026-12-15T00:00:00.000Z',
       updatedAt: null,
+      expiresAt: null,
     });
   });
 
@@ -195,10 +201,47 @@ describe('coverageFor', () => {
           from: new Date('2027-02-01T00:00:00Z'),
           to: new Date('2027-03-01T00:00:00Z'),
           updatedAt: null,
+          expiresAt: null,
         },
         from,
         to,
       ).status,
     ).toBe('unavailable');
+  });
+
+  it('is unavailable once the source verification has expired', () => {
+    const source: SourceCoverage = {
+      from: new Date('2026-01-01T00:00:00Z'),
+      to: new Date('2028-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-01T00:00:00Z'),
+      expiresAt: new Date('2026-12-20T00:00:00Z'),
+    };
+    expect(
+      coverageFor(source, from, to, new Date('2026-12-19T23:59:59Z')).status,
+    ).toBe('covered');
+    expect(
+      coverageFor(source, from, to, new Date('2026-12-20T00:00:00Z')),
+    ).toEqual({
+      status: 'unavailable',
+      from: null,
+      to: null,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      expiresAt: '2026-12-20T00:00:00.000Z',
+    });
+  });
+
+  it('passes the expiry through so clients know when to stop trusting it', () => {
+    const result = coverageFor(
+      {
+        from: new Date('2026-01-01T00:00:00Z'),
+        to: new Date('2028-01-01T00:00:00Z'),
+        updatedAt: null,
+        expiresAt: new Date('2027-06-01T00:00:00Z'),
+      },
+      from,
+      to,
+      new Date('2026-12-25T00:00:00Z'),
+    );
+    expect(result.expiresAt).toBe('2027-06-01T00:00:00.000Z');
   });
 });

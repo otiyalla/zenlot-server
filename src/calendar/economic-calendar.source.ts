@@ -20,9 +20,11 @@ export interface EconomicCalendarSource {
   /** Credit lines for the events this source returns, e.g. a BLS citation. */
   attribution(): string[];
   /**
-   * The span the source has complete data for, and when it last refreshed;
-   * null when it has none. A schedule loaded a year ahead would report that
-   * year here.
+   * The span the source has verified complete data for, when it last
+   * refreshed, and until when that verification holds; null when it has none.
+   * Report a span only where the schedule is complete for every release the
+   * plan's news rule cares about, since clients read an empty list inside it
+   * as "no high-impact news".
    */
   coverage(): Promise<SourceCoverage | null>;
 }
@@ -30,7 +32,15 @@ export interface EconomicCalendarSource {
 export interface SourceCoverage {
   from: Date;
   to: Date;
+  /** When the source last refreshed or verified its schedule. */
   updatedAt: Date | null;
+  /**
+   * When that verification stops holding, matching the source's own refresh
+   * cadence (for example the next scheduled refresh). Past this instant the
+   * endpoint reports coverage `unavailable`. Null means it never expires, so
+   * only use null for data that cannot change.
+   */
+  expiresAt: Date | null;
 }
 
 /** Returns no events until a real schedule source is connected. */

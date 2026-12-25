@@ -16,9 +16,12 @@ import {
  * list that is refreshed once a year (or when the banks publish the next
  * year's meetings). Impact tags are our own. No forecast or actual figures.
  *
- * Coverage is limited to the window for which the curated list is complete.
- * BLS releases are currently populated only through February 2027; later
- * months must not report 'covered' until the list is refreshed.
+ * Coverage: none. The list is a curated subset (FOMC decisions, BLS jobs and
+ * CPI) and leaves out other high-impact releases such as GDP, PCE, retail
+ * sales and other central banks. An empty window here therefore can't mean
+ * "no high-impact news", so the source reports no coverage and clients say the
+ * news rule couldn't be checked. Report a window only once the list is a
+ * complete high-impact calendar for it.
  */
 @Injectable()
 export class OfficialSchedulesSource implements EconomicCalendarSource {
@@ -142,24 +145,15 @@ export class OfficialSchedulesSource implements EconomicCalendarSource {
     // curated set for V1.
   ];
 
-  /**
-   * Covered only through the end of February 2027. BLS high-impact releases
-   * are fully populated only for January and February; later windows must not
-   * report `covered` until the curated list is extended.
-   */
-  private static readonly COVERAGE: SourceCoverage = {
-    from: new Date('2027-01-01T00:00:00.000Z'),
-    to: new Date('2027-03-01T00:00:00.000Z'),
-    updatedAt: new Date('2026-12-25T00:00:00.000Z'),
-  };
-
-  async listEvents(from: Date, to: Date): Promise<EconomicEvent[]> {
+  listEvents(from: Date, to: Date): Promise<EconomicEvent[]> {
     const fromMs = from.getTime();
     const toMs = to.getTime();
-    return OfficialSchedulesSource.EVENTS.filter((event) => {
-      const at = new Date(event.scheduledAt).getTime();
-      return at >= fromMs && at < toMs;
-    });
+    return Promise.resolve(
+      OfficialSchedulesSource.EVENTS.filter((event) => {
+        const at = new Date(event.scheduledAt).getTime();
+        return at >= fromMs && at < toMs;
+      }),
+    );
   }
 
   attribution(): string[] {
@@ -169,7 +163,11 @@ export class OfficialSchedulesSource implements EconomicCalendarSource {
     ];
   }
 
-  async coverage(): Promise<SourceCoverage | null> {
-    return OfficialSchedulesSource.COVERAGE;
+  /**
+   * No coverage: the curated list is not a complete high-impact calendar for
+   * any window, so its events are context, never proof that no news was due.
+   */
+  coverage(): Promise<SourceCoverage | null> {
+    return Promise.resolve(null);
   }
 }

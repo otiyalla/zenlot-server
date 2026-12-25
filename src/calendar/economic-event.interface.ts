@@ -41,6 +41,11 @@ export interface EconomicCoverage {
   to: string | null;
   /** When the source last refreshed its data; null when unknown. */
   updatedAt: string | null;
+  /**
+   * Until when the coverage holds, from the source's refresh cadence; null
+   * when it doesn't expire. Clients must stop trusting it after this instant.
+   */
+  expiresAt: string | null;
 }
 
 export interface EconomicEventsResponse {

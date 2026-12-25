@@ -89,23 +89,37 @@ export function normalizeEvents(
     .map(({ event }) => event);
 }
 
+const isoOrNull = (date: Date | null | undefined) =>
+  date && !Number.isNaN(date.getTime()) ? date.toISOString() : null;
+
 /**
  * Clips the source's covered span to the requested window and says whether
- * it covers all of it, part of it, or none.
+ * it covers all of it, part of it, or none. Coverage whose verification has
+ * expired (or whose expiry is unreadable) is reported as unavailable.
  */
 export function coverageFor(
   source: SourceCoverage | null,
   from: Date,
   to: Date,
+  now: Date = new Date(),
 ): EconomicCoverage {
-  const updatedAt =
-    source?.updatedAt && !Number.isNaN(source.updatedAt.getTime())
-      ? source.updatedAt.toISOString()
-      : null;
-  const start = Math.max(source?.from.getTime() ?? NaN, from.getTime());
-  const end = Math.min(source?.to.getTime() ?? NaN, to.getTime());
-  if (!source || Number.isNaN(start) || Number.isNaN(end) || end <= start) {
-    return { status: 'unavailable', from: null, to: null, updatedAt };
+  const updatedAt = isoOrNull(source?.updatedAt);
+  const expiresAt = isoOrNull(source?.expiresAt);
+  const unavailable: EconomicCoverage = {
+    status: 'unavailable',
+    from: null,
+    to: null,
+    updatedAt,
+    expiresAt,
+  };
+  if (!source) return unavailable;
+  if (source.expiresAt && !(now.getTime() < source.expiresAt.getTime())) {
+    return unavailable;
+  }
+  const start = Math.max(source.from.getTime(), from.getTime());
+  const end = Math.min(source.to.getTime(), to.getTime());
+  if (Number.isNaN(start) || Number.isNaN(end) || end <= start) {
+    return unavailable;
   }
   const whole = start === from.getTime() && end === to.getTime();
   return {
@@ -113,5 +127,6 @@ export function coverageFor(
     from: new Date(start).toISOString(),
     to: new Date(end).toISOString(),
     updatedAt,
+    expiresAt,
   };
 }
