@@ -164,7 +164,12 @@ describe('JournalService', () => {
     const owner = createDto.userId;
 
     it('updates a standalone journal scoped to its owner', async () => {
-      prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: null });
+      const readAt = new Date('2026-12-20T10:00:00.000Z');
+      prisma.journal.findFirst.mockResolvedValueOnce({
+        tradeId: null,
+        editorState: null,
+        updatedAt: readAt,
+      });
 
       await service.updateByUser('journal-1', owner, {
         title: 'Updated review',
@@ -174,9 +179,15 @@ describe('JournalService', () => {
         where: { id: 'journal-1', userId: owner },
         select: { tradeId: true, editorState: true, updatedAt: true },
       });
+      // Every write lands on the note as read and moves its revision forward.
       expect(prisma.journal.update).toHaveBeenCalledWith({
-        where: { id: 'journal-1', userId: owner, tradeId: null },
-        data: { title: 'Updated review' },
+        where: {
+          id: 'journal-1',
+          userId: owner,
+          tradeId: null,
+          updatedAt: readAt,
+        },
+        data: { title: 'Updated review', updatedAt: expect.any(Date) as unknown },
         include: SAFE_AUTHOR_INCLUDE,
       });
       expect(prisma.trade.update).not.toHaveBeenCalled();
@@ -213,6 +224,7 @@ describe('JournalService', () => {
             plainText: 'Changed note',
             editorState: '{}',
             tags: ['review'],
+            updatedAt: expect.any(Date) as unknown,
           },
           include: SAFE_AUTHOR_INCLUDE,
         });

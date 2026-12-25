@@ -362,6 +362,25 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
     expect(rows[0].editorState).toBe(TABLE_NOTE);
   });
 
+  it('moves the revision forward on a pin made just after a table save', async () => {
+    // A table save can stamp a revision just ahead of the clock.
+    const ahead = new Date(Date.now() + 60_000);
+    rows[0].updatedAt = ahead;
+
+    const pinned = (await service.updateByUser('journal-1', OWNER, {
+      isPinned: true,
+    })) as { updatedAt: Date };
+
+    expect(new Date(pinned.updatedAt).getTime()).toBeGreaterThan(
+      ahead.getTime(),
+    );
+    // An out-of-date save that still holds the old revision is refused.
+    await expectCode(
+      edit({ baseUpdatedAt: ahead.toISOString(), plainText: 'Stale' }),
+      JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+    );
+  });
+
   it('rejects tables over the size caps or nested tables', async () => {
     await expectCode(
       edit({ editorState: state(table(51, 2)) }),

@@ -89,6 +89,15 @@ function assertAppKeepsTables(appVersion: string | undefined) {
 const MAX_CONTENT_WRITE_ATTEMPTS = 3;
 const STALE_READ = Symbol('stale-read');
 
+/**
+ * The revision a write stores: now, or just after the revision it replaces
+ * when the clock hasn't passed it yet, so revisions only ever move forward and
+ * the one replaced can never match again.
+ */
+function nextRevision(previous: Date): Date {
+  return new Date(Math.max(Date.now(), previous.getTime() + 1));
+}
+
 function parseRevision(value: string | undefined): Date | null {
   if (!value) return null;
   const date = new Date(value);
@@ -415,7 +424,7 @@ export class JournalService {
 
   /**
    * Saves an edit to a standalone (or trade-linked) journal row as read in
-   * `journal`. Returns STALE_READ when a content write finds the row changed
+   * `journal`. Returns STALE_READ when the write finds the row changed
    * since that read, so the caller can check it again.
    */
   private async updateStandalone(
@@ -470,23 +479,18 @@ export class JournalService {
       );
     }
 
-    if (!writesContent) {
-      // Pin, archive, title, symbol or tags only: the note itself is untouched.
-      return await this.prisma.journal.update({
-        where: { id, userId, tradeId: journal.tradeId },
-        data,
-        include: SAFE_JOURNAL_AUTHOR_INCLUDE,
-      });
-    }
-
-    // A content save on a note that had no table when it was read. Write it
-    // only if the note is still as read, so a table added meanwhile by
-    // another device can't be overwritten by an app that can't keep it.
-    // One statement both writes and returns the row, so the result is this
-    // save's content and revision, never another save that landed just after.
+    // Pin, archive, title, symbol or tags only, or a content save on a note
+    // that had no table when it was read. Write it only if the note is still
+    // as read, so a table added meanwhile by another device can't be
+    // overwritten by an app that can't keep it. One statement both writes and
+    // returns the row, so the result is this save's content and revision,
+    // never another save that landed just after. The revision always moves
+    // forward from the one read: a table save can stamp a revision just ahead
+    // of the clock, and a write that followed the clock instead could move it
+    // back to a value an out-of-date save still holds.
     const saved = await this.updateIfUnchanged(
       { id, userId, tradeId: journal.tradeId, updatedAt: journal.updatedAt },
-      data,
+      { ...data, updatedAt: nextRevision(journal.updatedAt) },
     );
     return saved ?? STALE_READ;
   }
@@ -537,12 +541,9 @@ export class JournalService {
         message: 'Reload this journal entry before saving it.',
       });
     }
-    // Always move the revision forward, even within the same millisecond, so
-    // the revision this save replaces can never match again.
-    const updatedAt = new Date(Math.max(Date.now(), base.getTime() + 1));
     const saved = await this.updateIfUnchanged(
       { id, userId, tradeId, updatedAt: base },
-      { ...data, updatedAt },
+      { ...data, updatedAt: nextRevision(base) },
     );
     if (saved) return saved;
     const latest = await this.prisma.journal.findFirst({
