@@ -162,6 +162,9 @@ model user {
   language                     String
   password                     String
   authVersion                  Int                     @default(0)
+  /// Bumped on every profile write that is broadcast as `updated-user`, so
+  /// clients can order a PUT response against socket updates (SCRUM-90).
+  profileRevision              Int                     @default(0)
   accountCurrency              String
   theme                        String                  @default("system")
   rules                        Json

@@ -467,6 +467,9 @@ export class UserService {
     const data: Prisma.userUpdateInput = {
       ...allowedData,
       updatedAt: new Date(),
+      // Committed atomically with the change, so the returned row and the
+      // socket broadcast carry a revision clients can order by.
+      profileRevision: { increment: 1 },
     };
     const update =
       dto.timezone !== undefined
@@ -480,6 +483,7 @@ export class UserService {
     // The legacy email field is accepted only as a no-op, not an edit.
     const auditedData = { ...data };
     delete auditedData.email;
+    delete auditedData.profileRevision;
     await this.auditService.log({
       userId: id,
       action: 'USER_UPDATED',
@@ -528,6 +532,7 @@ export class UserService {
       data: {
         deletedAt: new Date(),
         deleteScheduledFor,
+        profileRevision: { increment: 1 },
       },
     });
 
@@ -602,6 +607,7 @@ export class UserService {
       data: {
         deletedAt: null,
         deleteScheduledFor: null,
+        profileRevision: { increment: 1 },
       },
     });
 
