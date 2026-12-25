@@ -16,7 +16,9 @@ import {
  * list that is refreshed once a year (or when the banks publish the next
  * year's meetings). Impact tags are our own. No forecast or actual figures.
  *
- * Coverage spans the full calendar years we have data for.
+ * Coverage is limited to the window for which the curated list is complete.
+ * BLS releases are currently populated only through February 2027; later
+ * months must not report 'covered' until the list is refreshed.
  */
 @Injectable()
 export class OfficialSchedulesSource implements EconomicCalendarSource {
@@ -95,6 +97,7 @@ export class OfficialSchedulesSource implements EconomicCalendarSource {
       source: 'fed',
     },
     // 2027 BLS high-impact releases (standard 8:30 AM ET)
+    // Populated only through February; later months wait for the yearly refresh.
     {
       id: 'bls-empsit-2027-01-08',
       title: 'Employment Situation (NFP)',
@@ -139,9 +142,14 @@ export class OfficialSchedulesSource implements EconomicCalendarSource {
     // curated set for V1.
   ];
 
+  /**
+   * Covered only through the end of February 2027. BLS high-impact releases
+   * are fully populated only for January and February; later windows must not
+   * report `covered` until the curated list is extended.
+   */
   private static readonly COVERAGE: SourceCoverage = {
     from: new Date('2027-01-01T00:00:00.000Z'),
-    to: new Date('2028-01-01T00:00:00.000Z'),
+    to: new Date('2027-03-01T00:00:00.000Z'),
     updatedAt: new Date('2026-12-25T00:00:00.000Z'),
   };
 
