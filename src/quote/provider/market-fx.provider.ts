@@ -1,12 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
+import { providerError, providerResponseError } from '../provider-error';
 import {
   Currencies,
   FxMarketQuote,
   FxMarketQuoteSnapshot,
   FxQuote,
+  FxRate,
 } from '../interface/quote.interface';
+import { areTogether, calculatedRate, isRecentPrice } from '../calculated-rate';
 import { ProviderBudget } from '../../candle/util/provider-budget';
 
 const MARKET_FX_BASE_URL = 'https://api.twelvedata.com';
@@ -18,12 +21,15 @@ type ParsedCurrencies = {
 
 type MarketFxErrorResponse = {
   code?: number;
-  message?: string;
   status?: string;
 };
 
 type MarketFxPriceResponse = {
+  /** From /price. */
   price?: number | string;
+  /** From /exchange_rate, with the time of the rate in seconds. */
+  rate?: number | string;
+  timestamp?: number;
 } & MarketFxErrorResponse;
 
 type MarketFxQuoteResponse = {
@@ -119,8 +125,9 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
 
     const payload = data as MarketFxErrorResponse;
     if (payload.status === 'error' || payload.code !== undefined) {
-      throw new Error(
-        payload.message ?? `Market FX request failed for ${symbol}`,
+      throw providerResponseError(
+        'Twelve Data rejected the request',
+        payload.code,
       );
     }
   }
@@ -155,19 +162,56 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     this.providerBudget.recordFailure('twelvedata', rateLimited);
   }
 
-  async fxRate(symbols: Currencies | string): Promise<{ price: number }> {
-    const client = this.requireClient();
-    this.assertBudgetAvailable();
+  async fxRate(symbols: Currencies | string): Promise<FxRate> {
+    this.requireClient();
     const { base, quote } = this.parseSymbols(symbols);
     if (!base || !quote) {
       throw new Error('Both base and quote currencies are required');
     }
 
+    const calculated = calculatedRate(`${base}${quote}`);
+    if (!calculated) {
+      const { price } = await this.fetchRate({ base, quote }, '/price');
+      return { price };
+    }
+
+    // One at a time, so an unusable price doesn't spend a call on the next.
+    const prices: number[] = [];
+    const times: number[] = [];
+    for (const leg of calculated.legs) {
+      const { price, observedAt } = await this.fetchRate(leg, '/exchange_rate');
+      if (!isRecentPrice(observedAt)) {
+        throw new Error(`No recent ${leg.base}/${leg.quote} price`);
+      }
+      prices.push(price);
+      times.push(observedAt);
+    }
+    if (!areTogether(times)) {
+      throw new Error(`Prices for ${base}/${quote} are too far apart in time`);
+    }
+    // The first price may have grown too old while waiting for the second.
+    const observedAt = Math.min(...times);
+    if (!isRecentPrice(observedAt)) {
+      throw new Error(`Prices for ${base}/${quote} are no longer recent`);
+    }
+    const price = calculated.combine(prices);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error(`Could not calculate a price for ${base}/${quote}`);
+    }
+    return { price, observedAt };
+  }
+
+  private async fetchRate(
+    { base, quote }: ParsedCurrencies,
+    url: '/price' | '/exchange_rate',
+  ): Promise<FxRate> {
+    const client = this.requireClient();
+    this.assertBudgetAvailable();
     const symbol = this.formatPairSymbol({ base, quote });
 
     try {
       const { data } = await client<MarketFxPriceResponse>({
-        url: '/price',
+        url,
         params: {
           symbol,
           apikey: this.apiKey,
@@ -176,22 +220,28 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
 
       this.assertApiSuccess(data, symbol);
 
-      const price = this.toNumber(data.price);
-      if (price === undefined) {
-        throw new Error(`Price not found in market FX response for ${symbol}`);
+      const price = this.toNumber(url === '/price' ? data.price : data.rate);
+      if (price === undefined || price <= 0) {
+        throw new Error(`No valid price in market FX response for ${symbol}`);
       }
 
       this.providerBudget.recordSuccess('twelvedata');
-      return { price };
+      const seconds = this.toNumber(data.timestamp);
+      return {
+        price,
+        ...(seconds !== undefined ? { observedAt: seconds * 1000 } : {}),
+      };
     } catch (error) {
       this.recordFailure(error);
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        this.logger.error(
-          `Market FX returned 401 for ${symbol}. Verify TWELVEDATA_API_KEY.`,
-        );
+        this.logger.error(`Market FX returned 401. Verify TWELVEDATA_API_KEY.`);
       }
-      this.logger.error(`Failed to fetch fx rate for ${symbol}`, error);
-      throw error;
+      const failure = providerError(
+        'Twelve Data FX rate request failed',
+        error,
+      );
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 
@@ -243,15 +293,14 @@ export class MarketFxClient implements FxQuote, FxMarketQuote {
     } catch (error) {
       this.recordFailure(error);
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        this.logger.error(
-          `Market FX returned 401 for ${pairSymbol}. Verify TWELVEDATA_API_KEY.`,
-        );
+        this.logger.error(`Market FX returned 401. Verify TWELVEDATA_API_KEY.`);
       }
-      this.logger.error(
-        `Failed to fetch market quote for ${pairSymbol}`,
+      const failure = providerError(
+        'Twelve Data market quote request failed',
         error,
       );
-      throw error;
+      this.logger.error(failure.message);
+      throw failure;
     }
   }
 }

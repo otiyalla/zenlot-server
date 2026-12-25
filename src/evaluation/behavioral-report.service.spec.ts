@@ -432,6 +432,111 @@ describe('BehavioralReportService', () => {
       expect(result.id).toBe('report-1');
     });
 
+    it('looks up the stored report in the requested language only', async () => {
+      const { service, prisma } = makeService({ latestReport: null });
+      await service.getOrGenerate(USER_ID, 90, 'hi-IN', NOW);
+      expect(prisma.behavioralReport.findFirst).toHaveBeenCalledWith({
+        where: { userId: USER_ID, periodDays: 90, language: 'hi' },
+        orderBy: { generatedAt: 'desc' },
+      });
+    });
+
+    it('stores the report language on a generated report', async () => {
+      const trades = Array.from({ length: 11 }, (_, i) => tradeRow(i));
+      const { service, reportCreate } = makeService({ trades });
+      await service.generate(USER_ID, 90, 'hi', NOW);
+      expect(reportCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ language: 'hi' }),
+      });
+    });
+
+    it('switching English → Hindi → English reuses each language report', async () => {
+      const trades = Array.from({ length: 11 }, (_, i) => tradeRow(i));
+      const stored: Array<Record<string, unknown>> = [];
+      const reportCreate = jest
+        .fn()
+        .mockImplementation(({ data }: { data: Record<string, unknown> }) => {
+          const row = {
+            id: `report-${stored.length + 1}`,
+            generatedAt: NOW,
+            ...data,
+            // Stands in for the async summary job having filled the row.
+            aiSummary:
+              data.language === 'hi' ? 'हिन्दी सारांश' : 'English summary',
+          };
+          stored.push(row);
+          return Promise.resolve(row);
+        });
+      const { service, prisma } = makeService({ trades, reportCreate });
+      (prisma.behavioralReport.findFirst as jest.Mock).mockImplementation(
+        ({ where }: { where: { userId: string; language: string } }) =>
+          Promise.resolve(
+            [...stored]
+              .reverse()
+              .find(
+                (r) =>
+                  r.userId === where.userId && r.language === where.language,
+              ) ?? null,
+          ),
+      );
+
+      const en1 = (await service.getOrGenerate(
+        USER_ID,
+        90,
+        'en',
+        NOW,
+      )) as BehavioralReportContract;
+      const hi = (await service.getOrGenerate(
+        USER_ID,
+        90,
+        'hi',
+        NOW,
+      )) as BehavioralReportContract;
+      const en2 = (await service.getOrGenerate(
+        USER_ID,
+        90,
+        'en',
+        NOW,
+      )) as BehavioralReportContract;
+
+      expect(en1.summary).toBe('English summary');
+      expect(hi.summary).toBe('हिन्दी सारांश');
+      expect(en2.id).toBe(en1.id);
+      // One report per language; the second English read made no new report.
+      expect(reportCreate).toHaveBeenCalledTimes(2);
+    });
+
+    it('queues a missing summary in the language the report was written in', async () => {
+      const pattern = {
+        type: 'overtrading',
+        severity: 'warning',
+        confidence: 0.5,
+        sampleSize: 3,
+        totalTrades: 12,
+        evidence: ['t1'],
+        metric: 'दैनिक ट्रेड लिमिट 3 दिन पार हुई',
+      };
+      const fresh = {
+        id: 'report-hi',
+        userId: USER_ID,
+        tradesAnalyzed: 12,
+        periodDays: 90,
+        patterns: [pattern],
+        stats: {},
+        topPriority: 'overtrading',
+        aiSummary: null,
+        language: 'hi',
+        generatedAt: new Date(NOW.getTime() - 60 * 60 * 1000),
+      };
+      const { service, enqueue } = makeService({ latestReport: fresh });
+      await service.getOrGenerate(USER_ID, 90, 'hi_IN', NOW);
+      expect(enqueue).toHaveBeenCalledWith(
+        'report-hi',
+        expect.anything(),
+        'hi',
+      );
+    });
+
     it('generates fresh when no report exists yet', async () => {
       const trades = Array.from({ length: 11 }, (_, i) => tradeRow(i));
       const { service, reportCreate } = makeService({

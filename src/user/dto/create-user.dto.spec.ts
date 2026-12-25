@@ -26,3 +26,19 @@ describe('CreateUserDto names', () => {
     },
   );
 });
+
+describe('CreateUserDto language', () => {
+  const languageErrors = async (language: string) => {
+    const errors = await validate(plainToInstance(CreateUserDto, { language }));
+    return errors.filter((error) => error.property === 'language');
+  };
+
+  // SCRUM-90: Hindi is an app language, so profiles can be saved with it.
+  it.each(['en', 'fr', 'es', 'hi'])('accepts %s', async (language) => {
+    expect(await languageErrors(language)).toEqual([]);
+  });
+
+  it.each(['de', 'hi-IN', ''])('rejects %j', async (language) => {
+    expect(await languageErrors(language)).toHaveLength(1);
+  });
+});

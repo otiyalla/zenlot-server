@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
@@ -30,6 +31,10 @@ import {
 // Emails are case-insensitive identifiers. New and updated addresses are
 // stored in this canonical form so lookups stay on the unique index.
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+// Clients match on this text to send an existing user to sign-in.
+const emailTakenError = () =>
+  new ConflictException('User already exists with this email');
 
 /** The reset link was already used, has expired, or never existed. */
 export class InvalidPasswordResetTokenError extends BadRequestException {
@@ -79,7 +84,6 @@ export class UserService {
 
   async create(user: CreateUserDto, ipAddress?: string, userAgent?: string) {
     const {
-      email,
       fname,
       lname,
       language,
@@ -90,12 +94,14 @@ export class UserService {
       togglePipValue,
       theme,
     } = user;
+    const email = normalizeEmail(user.email);
+    // Catches legacy mixed-case rows, which the case-sensitive unique index
+    // would miss. It can't stop a concurrent signup; the index does that.
     const userFound = await this.prisma.user.findFirst({
-      where: { email: { equals: normalizeEmail(email), mode: 'insensitive' } },
+      where: { email: { equals: email, mode: 'insensitive' } },
       select: { id: true },
     });
-    if (userFound)
-      throw new NotFoundException('User already exists with this email');
+    if (userFound) throw emailTakenError();
     const salt = await bcrypt.genSalt(10);
     const hashed = await bcrypt.hash(user.password, salt);
 
@@ -105,7 +111,7 @@ export class UserService {
     const data: Prisma.userCreateInput = {
       fname: fname,
       lname: lname,
-      email: normalizeEmail(email),
+      email,
       role: 'trader',
       language: language,
       password: hashed,
@@ -116,7 +122,17 @@ export class UserService {
       ...(timezone !== undefined && { timezone }),
       ...(togglePipValue !== undefined && { togglePipValue }),
     };
-    const result = await this.prisma.user.create({ data });
+    const result = await this.prisma.user
+      .create({ data })
+      .catch((error: unknown) => {
+        // email is the only unique column a new user can collide on.
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        )
+          throw emailTakenError();
+        throw error;
+      });
 
     // Log user creation
     await this.auditService.log({
@@ -330,27 +346,21 @@ export class UserService {
     }
     if (typeof data.email !== 'string') return tx.user.update({ where, data });
 
-    // Use the same user-first lock order as link issuance and redemption.
+    const suppliedEmail = data.email;
     const [existing] = await tx.$queryRaw<{ email: string }[]>`
       SELECT "email" FROM "user" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
     if (!existing) throw new NotFoundException('User not found');
-    const nextEmail = normalizeEmail(data.email);
-    const emailChanged = normalizeEmail(existing.email) !== nextEmail;
-    if (emailChanged) await this.assertEmailAvailable(tx, id, nextEmail);
-
-    const updated = await tx.user.update({
-      where,
-      // Do not rewrite a legacy mixed-case address for a casing-only edit.
-      data: { ...data, email: emailChanged ? nextEmail : existing.email },
-    });
-    if (emailChanged) {
-      await tx.passwordResetToken.updateMany({
-        where: { userId: id, usedAt: null },
-        data: { usedAt: new Date() },
-      });
+    if (normalizeEmail(existing.email) !== normalizeEmail(suppliedEmail)) {
+      throw new BadRequestException(
+        'Email changes require verification. Use the Change email flow.',
+      );
     }
-    return updated;
+    // Old mobile builds include the existing email with unrelated profile edits.
+    // Accept that no-op without writing it, even for legacy mixed-case addresses.
+    const nonEmailData = { ...data };
+    delete nonEmailData.email;
+    return tx.user.update({ where, data: nonEmailData });
   }
 
   private async updateWithTimezoneReminderRebase(
@@ -469,11 +479,14 @@ export class UserService {
       allowedData.togglePipValue = dto.togglePipValue;
 
     const updatedFields = Object.entries(allowedData)
-      .filter(([, value]) => value !== undefined)
+      .filter(([key, value]) => key !== 'email' && value !== undefined)
       .map(([key]) => key);
     const data: Prisma.userUpdateInput = {
       ...allowedData,
       updatedAt: new Date(),
+      // Committed atomically with the change, so the returned row and the
+      // socket broadcast carry a revision clients can order by.
+      profileRevision: { increment: 1 },
     };
     const update =
       dto.timezone !== undefined
@@ -484,18 +497,16 @@ export class UserService {
             )
           : await this.prisma.user.update({ where: { id }, data });
 
-    // Log user update
+    // The legacy email field is accepted only as a no-op, not an edit.
+    const auditedData = { ...data };
+    delete auditedData.email;
+    delete auditedData.profileRevision;
     await this.auditService.log({
       userId: id,
       action: 'USER_UPDATED',
       resource: 'user',
       resourceId: id,
-      changes: {
-        updated: {
-          ...data,
-          ...(dto.email !== undefined && { email: update.email }),
-        },
-      },
+      changes: { updated: auditedData },
       ipAddress,
       userAgent,
     });
@@ -538,6 +549,7 @@ export class UserService {
       data: {
         deletedAt: new Date(),
         deleteScheduledFor,
+        profileRevision: { increment: 1 },
       },
     });
 
@@ -612,6 +624,7 @@ export class UserService {
       data: {
         deletedAt: null,
         deleteScheduledFor: null,
+        profileRevision: { increment: 1 },
       },
     });
 

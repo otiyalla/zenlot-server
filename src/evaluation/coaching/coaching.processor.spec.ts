@@ -60,14 +60,14 @@ function make(coachingResult: string | null) {
   const generateCoaching = jest.fn().mockResolvedValue(coachingResult);
   const preTradeUpdate = jest.fn().mockResolvedValue({});
   const verdictUpdate = jest.fn().mockResolvedValue({});
-  const reportUpdate = jest.fn().mockResolvedValue({});
+  const reportUpdate = jest.fn().mockResolvedValue({ count: 1 });
 
   const processor = new EvaluationCoachingProcessor(
     { generateCoaching } as unknown as EvaluationCoachingService,
     {
       preTradeEvaluation: { update: preTradeUpdate },
       tradeVerdict: { update: verdictUpdate },
-      behavioralReport: { update: reportUpdate },
+      behavioralReport: { updateMany: reportUpdate },
     } as unknown as PrismaService,
   );
   return {
@@ -125,8 +125,23 @@ describe('EvaluationCoachingProcessor.process', () => {
     const { processor, reportUpdate } = make('You are overtrading.');
     await processor.process(behavioralJob);
     expect(reportUpdate).toHaveBeenCalledWith({
-      where: { id: 'r1' },
+      where: { id: 'r1', language: 'en' },
       data: { aiSummary: 'You are overtrading.' },
+    });
+  });
+
+  it('writes only into a report in the job language, and skips a mismatch quietly', async () => {
+    const { processor, reportUpdate } = make('आप ओवरट्रेडिंग कर रहे हैं।');
+    reportUpdate.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      processor.process({
+        ...behavioralJob,
+        data: { ...behavioralJob.data, language: 'hi-IN' },
+      } as typeof behavioralJob),
+    ).resolves.toBeUndefined();
+    expect(reportUpdate).toHaveBeenCalledWith({
+      where: { id: 'r1', language: 'hi' },
+      data: { aiSummary: 'आप ओवरट्रेडिंग कर रहे हैं।' },
     });
   });
 

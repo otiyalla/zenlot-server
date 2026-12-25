@@ -79,6 +79,15 @@ const PRE_TRADE_SYSTEM: Record<Language, string> = {
     'Mantente por debajo de 100 palabras. Extiéndete SOLO si hay infracciones graves que explicar.',
     'Responde en español.',
   ].join('\n'),
+  hi: [
+    ...COMMON_RULES_EN,
+    'Task: explain a PRE-TRADE evaluation before the trader opens the trade.',
+    'Lead with the recommendation (proceed, caution, or reconsider) and explain what drove it.',
+    'If there are plan violations, name them specifically — do not generalize.',
+    'Be direct and actionable. The trader needs to decide right now, not be encouraged.',
+    'Keep it under 100 words. Go longer ONLY if there are major violations that need explaining.',
+    'Respond in conversational, everyday Hindi in Devanagari script, not formal शुद्ध Hindi. Keep common trading terms as Indian traders say them (for example stop loss, take profit, lot size, R-multiple), and write every number with Western digits 0-9.',
+  ].join('\n'),
 };
 
 // ─── Post-trade system prompts (spec 9.1) ─────────────────────────────────────
@@ -110,6 +119,15 @@ const POST_TRADE_SYSTEM: Record<Language, string> = {
     'Si es un good_process_loss, sé explícitamente reforzador — una pérdida sobre un buen proceso es variancia, no un fracaso.',
     'Mantente por debajo de 120 palabras.',
     'Responde en español.',
+  ].join('\n'),
+  hi: [
+    ...COMMON_RULES_EN,
+    'Task: explain a POST-TRADE verdict after the trade has closed.',
+    'If the trade is flagged lucky (won despite broken rules), LEAD with that clearly — never soften it. A win on a broken process is the most dangerous outcome.',
+    'Name the specific rule violations that drove the verdict.',
+    'If it is a good_process_loss, be explicitly reinforcing — a loss on a good process is variance, not failure.',
+    'Keep it under 120 words.',
+    'Respond in conversational, everyday Hindi in Devanagari script, not formal शुद्ध Hindi. Keep common trading terms as Indian traders say them (for example stop loss, take profit, lot size, R-multiple), and write every number with Western digits 0-9.',
   ].join('\n'),
 };
 
@@ -148,6 +166,17 @@ const BEHAVIORAL_SYSTEM: Record<Language, string> = {
     'No enumeres cada patrón mecánicamente — escribe una narrativa de coaching usando las métricas reales, no generalidades.',
     'Máximo 200 palabras.',
     'Responde en español.',
+  ].join('\n'),
+  hi: [
+    ...COMMON_RULES_EN,
+    "Task: write a behavioral summary from the trader's detected patterns and their statistical evidence.",
+    'Name the most critical pattern first.',
+    'Explain WHY that pattern is dangerous — not just that it exists.',
+    'Give one specific, actionable change the trader can make.',
+    'Acknowledge what the trader is doing well, if the stats show it.',
+    'Do not list every pattern mechanically — write a coaching narrative using the actual metrics, not generalities.',
+    'Maximum 200 words.',
+    'Respond in conversational, everyday Hindi in Devanagari script, not formal शुद्ध Hindi. Keep common trading terms as Indian traders say them (for example stop loss, take profit, lot size, R-multiple), and write every number with Western digits 0-9.',
   ].join('\n'),
 };
 

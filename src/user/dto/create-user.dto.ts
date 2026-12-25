@@ -67,7 +67,7 @@ export class CreateUserDto {
   email: string;
 
   @IsString()
-  @IsIn(['en', 'fr', 'es'])
+  @IsIn(['en', 'fr', 'es', 'hi'])
   language: string;
 
   @IsString()

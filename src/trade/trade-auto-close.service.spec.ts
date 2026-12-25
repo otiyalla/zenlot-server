@@ -350,4 +350,119 @@ describe('TradeAutoCloseService', () => {
       getLastUpdateArg(prisma.trade.updateMany).data.closedExchangeRate,
     ).toBe(1.31);
   });
+
+  describe('calculated pairs', () => {
+    const gold: OpenTradeFixture = {
+      ...openTrade,
+      id: 'gold',
+      symbol: 'XAUJPY',
+      accountCurrency: 'JPY',
+      entry: 580000,
+      stopLoss: { value: 570000, pips: 10 },
+      takeProfit: { value: 590000, pips: 10 },
+    };
+
+    /** Wednesday, with both markets open. */
+    const start = Date.UTC(2026, 11, 9, 12);
+    const current = (price: number) => ({ price, observedAt: Date.now() });
+    const nextScan = async (service: TradeAutoCloseService) => {
+      jest.advanceTimersByTime(TRADE_SCAN_INTERVAL_MS);
+      await service.scanOpenTrades();
+    };
+
+    beforeEach(() => jest.useFakeTimers({ now: start }));
+    afterEach(() => jest.useRealTimers());
+
+    it('are priced on every other scan, unlike quoted pairs', async () => {
+      const { quoteService, service } = createSubject([gold, openTrade]);
+      const scanned: string[][] = [];
+      quoteService.fxRate.mockImplementation(({ base }: { base: string }) => {
+        scanned.at(-1)?.push(base);
+        return Promise.resolve(
+          base === 'XAU' ? current(580000) : { price: 1.1 },
+        );
+      });
+
+      for (let scan = 0; scan < 4; scan++) {
+        scanned.push([]);
+        await service.scanOpenTrades();
+        // Scans can start a little early.
+        jest.advanceTimersByTime(TRADE_SCAN_INTERVAL_MS - 1000);
+      }
+
+      expect(scanned).toEqual([
+        ['XAU', 'EUR'],
+        ['EUR'],
+        ['XAU', 'EUR'],
+        ['EUR'],
+      ]);
+    });
+
+    it('are retried on the next scan after a failure, and close at the stop', async () => {
+      const { prisma, quoteService, service } = createSubject([gold]);
+      quoteService.fxRate
+        .mockRejectedValueOnce(new Error('provider down'))
+        .mockImplementationOnce(() => Promise.resolve(current(569000)));
+
+      await service.scanOpenTrades();
+      expect(prisma.trade.updateMany).not.toHaveBeenCalled();
+      await nextScan(service);
+
+      expect(getLastUpdateArg(prisma.trade.updateMany).data).toMatchObject({
+        closedPrice: 570000,
+        closedReason: 'stop_loss',
+      });
+    });
+
+    it('are retried on the next scan when closing a trade fails', async () => {
+      const { gateway, prisma, quoteService, service } = createSubject([gold]);
+      quoteService.fxRate.mockImplementation(() =>
+        Promise.resolve(current(569000)),
+      );
+      prisma.$transaction.mockImplementationOnce(() => {
+        throw new Error('database down');
+      });
+
+      await service.scanOpenTrades();
+      expect(gateway.emitTradeClosed).not.toHaveBeenCalled();
+      await nextScan(service);
+
+      expect(quoteService.fxRate).toHaveBeenCalledTimes(2);
+      expect(gateway.emitTradeClosed).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['has no time, as from a fallback provider', undefined],
+      ['is old', start - 301_000],
+    ])('stay open when the price %s', async (_name, observedAt) => {
+      const { prisma, quoteService, service } = createSubject([gold]);
+      quoteService.fxRate.mockResolvedValue({ price: 569000, observedAt });
+
+      await service.scanOpenTrades();
+
+      expect(prisma.trade.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('are not priced while the market is closed', async () => {
+      jest.setSystemTime(Date.UTC(2026, 11, 12, 12));
+      const { quoteService, service } = createSubject([gold]);
+
+      await service.scanOpenTrades();
+
+      expect(quoteService.fxRate).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([0, -1, NaN])(
+    'never closes a trade on a price of %s',
+    async (price) => {
+      const { drawdown, prisma, quoteService, service } = createSubject();
+      quoteService.fxRate.mockResolvedValue({ price });
+
+      await service.scanOpenTrades();
+
+      expect(prisma.trade.updateMany).not.toHaveBeenCalled();
+      expect(drawdown.settleRealizedPnL).not.toHaveBeenCalled();
+    },
+  );
 });

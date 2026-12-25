@@ -233,6 +233,28 @@ describe('Phase 2 coaching prompts', () => {
         ).system,
       ).toContain('Répondez en français.');
     });
+
+    it('asks for conversational Hindi for every coaching type (SCRUM-90)', () => {
+      const prompts = [
+        buildPreTradeCoachingPrompt(
+          { type: 'pre_trade', evaluation: preTradeEval },
+          'hi',
+        ).system,
+        buildPostTradeCoachingPrompt(
+          { type: 'post_trade', verdict: luckyVerdict },
+          'hi',
+        ).system,
+        buildBehavioralCoachingPrompt(
+          { type: 'behavioral', report: behavioralReport },
+          'hi',
+        ).system,
+      ];
+      for (const system of prompts) {
+        expect(system).toContain('everyday Hindi in Devanagari script');
+        expect(system).toContain('Western digits 0-9');
+        expect(system).not.toContain('Respond in English.');
+      }
+    });
   });
 
   describe('buildCoachingPrompt dispatcher', () => {

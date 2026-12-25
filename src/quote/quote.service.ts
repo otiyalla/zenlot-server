@@ -9,9 +9,12 @@ import {
   FxMarketQuote,
   FxMarketQuoteSnapshot,
   FxQuote,
+  FxRate,
   FX_MARKET_QUOTE,
   FX_QUOTE,
 } from './interface/quote.interface';
+
+import { isProviderError, providerError } from './provider-error';
 
 const forex_url = 'https://financialmodelingprep.com/stable';
 
@@ -81,11 +84,23 @@ export class QuoteService {
       });
       return data;
     } catch (error) {
-      console.log('error: ', error);
-      this.logger.error('Error fetching available forex', error);
-      Sentry.captureException(error, { extra: { context: 'getFMPList' } });
-      throw new Error('Failed to fetch available forex');
+      throw this.reportProviderError(
+        'FMP forex list request failed',
+        'getFMPList',
+        error,
+      );
     }
+  }
+
+  private reportProviderError(
+    operation: string,
+    context: string,
+    error: unknown,
+  ): Error {
+    const failure = providerError(operation, error);
+    this.logger.error(failure.message);
+    Sentry.captureException(failure, { extra: { context } });
+    return failure;
   }
 
   // This service can be expanded to include methods for fetching quotes, processing data, etc.
@@ -138,10 +153,13 @@ export class QuoteService {
             return this.availableForexCache;
           }
 
-          this.logger.error('Error fetching available forex', error);
-          Sentry.captureException(error, {
-            extra: { context: 'getAvailableForex' },
-          });
+          if (!isProviderError(error)) {
+            this.reportProviderError(
+              'Forex list unavailable',
+              'getAvailableForex',
+              error,
+            );
+          }
           throw new Error('Failed to fetch available forex');
         } finally {
           this.availableForexRequest = null;
@@ -165,10 +183,11 @@ export class QuoteService {
       return await this.getAvailableForex();
     } catch (error) {
       if (!this.availableForexCache) {
-        this.logger.error('Error fetching available forex', error);
-        Sentry.captureException(error, {
-          extra: { context: 'refreshAvailableForex' },
-        });
+        this.reportProviderError(
+          'Forex list refresh failed',
+          'refreshAvailableForex',
+          error,
+        );
         throw new Error('Failed to fetch available forex');
       }
 
@@ -185,14 +204,12 @@ export class QuoteService {
     );
   }
 
-  async quote(symbol: string) {
+  async quote(_symbol: string) {
     try {
       const data = await this.getAvailableForex();
       return data;
     } catch (error) {
-      this.logger.error(`Error fetching price for ${symbol}`, error);
-      Sentry.captureException(error, { extra: { symbol, context: 'quote' } });
-      throw error; // Re-throw to let Bull handle retries or failures
+      throw this.reportProviderError('Quote request failed', 'quote', error);
     }
   }
 
@@ -203,14 +220,11 @@ export class QuoteService {
     try {
       return await this.fxMarketQuote.getMarketQuote(symbol as Currencies);
     } catch (error) {
-      this.logger.error(
-        `Error fetching market quote for ${symbol.base}/${symbol.quote}`,
+      throw this.reportProviderError(
+        'Market quote request failed',
+        'getMarketQuote',
         error,
       );
-      Sentry.captureException(error, {
-        extra: { symbol, context: 'getMarketQuote' },
-      });
-      throw error;
     }
   }
 
@@ -219,10 +233,7 @@ export class QuoteService {
    * entry-price quote (get-quote) and live auto-close monitoring, which must
    * always see the freshest price.
    */
-  async fxRate(symbol: {
-    base: string;
-    quote: string;
-  }): Promise<{ price: number }> {
+  async fxRate(symbol: { base: string; quote: string }): Promise<FxRate> {
     try {
       const mapCurrency: Record<string, number> = {
         JPY: 3,
@@ -230,20 +241,20 @@ export class QuoteService {
         XAU: 2,
       };
 
-      const { price } = await this.fxQuote.fxRate(symbol as Currencies);
+      const { price, observedAt } = await this.fxQuote.fxRate(
+        symbol as Currencies,
+      );
       let cleanPrice = price.toFixed(5);
       if (mapCurrency[symbol.base] || mapCurrency[symbol.quote])
         cleanPrice = price.toFixed(
           mapCurrency[symbol.quote] ?? mapCurrency[symbol.base],
         );
-      return { price: Number(cleanPrice) };
+      return {
+        price: Number(cleanPrice),
+        ...(observedAt !== undefined ? { observedAt } : {}),
+      };
     } catch (error) {
-      this.logger.error(
-        `Error fetching price for ${symbol.base}/${symbol.quote}`,
-        error,
-      );
-      Sentry.captureException(error, { extra: { symbol, context: 'fx rate' } });
-      throw error;
+      throw this.reportProviderError('FX rate request failed', 'fxRate', error);
     }
   }
 

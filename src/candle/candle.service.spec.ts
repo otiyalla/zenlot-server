@@ -41,9 +41,9 @@ function makePrisma(findManyImpl: jest.Mock) {
     candle: {
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: findManyImpl,
-      upsert: jest.fn().mockResolvedValue(undefined),
+      createMany: jest.fn().mockResolvedValue(undefined),
     },
-    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 }
 
@@ -69,6 +69,7 @@ describe('CandleService', () => {
     const findMany = jest
       .fn()
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([row(500 * HOUR)]);
     const prisma = makePrisma(findMany);
     const primary = makeProvider('twelvedata', {
@@ -88,7 +89,7 @@ describe('CandleService', () => {
     });
 
     expect(primary.fetchCandles).toHaveBeenCalledTimes(1);
-    expect(prisma.candle.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.candle.createMany).toHaveBeenCalledTimes(1);
     expect(result.symbol).toBe('EURUSD');
     expect(result.precision).toBe(5);
     expect(result.candles).toEqual([
@@ -131,6 +132,7 @@ describe('CandleService', () => {
       .fn()
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValue([row(500 * HOUR)]);
     const prisma = makePrisma(findMany);
     const primary = makeProvider('twelvedata', {
@@ -153,7 +155,7 @@ describe('CandleService', () => {
     await Promise.all(requests);
 
     expect(primary.fetchCandles).toHaveBeenCalledTimes(1);
-    expect(prisma.candle.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.candle.createMany).toHaveBeenCalledTimes(1);
   });
 
   it('warm cache fully covering the window does not call any provider', async () => {
@@ -171,7 +173,8 @@ describe('CandleService', () => {
     });
 
     expect(primary.fetchCandles).not.toHaveBeenCalled();
-    expect(prisma.candle.upsert).not.toHaveBeenCalled();
+    expect(prisma.candle.createMany).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('rejects windows larger than 300 bars before reading the cache', async () => {
@@ -216,6 +219,7 @@ describe('CandleService', () => {
     const findMany = jest
       .fn()
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([row(500 * HOUR)]);
     const prisma = makePrisma(findMany);
     const primary = makeProvider('twelvedata', {
@@ -245,6 +249,7 @@ describe('CandleService', () => {
     const findMany = jest
       .fn()
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([row(500 * HOUR)]);
     const prisma = makePrisma(findMany);
     const primary = makeProvider('twelvedata');
@@ -266,7 +271,7 @@ describe('CandleService', () => {
 
     expect(primary.fetchCandles).toHaveBeenCalledTimes(1);
     expect(backup.fetchCandles).toHaveBeenCalledTimes(1);
-    expect(prisma.candle.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.candle.createMany).toHaveBeenCalledTimes(1);
   });
 
   it('uses 3-decimal precision for JPY quote pairs', async () => {
@@ -294,8 +299,10 @@ describe('CandleService', () => {
     const prisma = makePrisma(
       jest
         .fn()
-        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]) // request
+        .mockResolvedValueOnce([]) // diff before write
         .mockResolvedValueOnce([first, last])
+        .mockResolvedValueOnce([]) // diff before write
         .mockResolvedValueOnce([first, missing, last]),
     );
     const bar = (r: Row) => ({ ...r, ts: +r.ts, volume: undefined });
@@ -373,11 +380,23 @@ describe('CandleService', () => {
       .mockImplementation(() => Promise.resolve(cached));
     const prisma = makePrisma(findMany);
     prisma.candle.findFirst.mockResolvedValue({ source: 'massive' });
-    prisma.candle.upsert.mockImplementation(({ create }: { create: Row }) => {
-      const index = cached.findIndex((bar) => +bar.ts === +create.ts);
-      if (index >= 0) cached[index] = create;
-      return Promise.resolve();
-    });
+    // Apply the bulk update: ten bound values per row.
+    prisma.$executeRaw.mockImplementation(
+      ({ values }: { values: unknown[] }) => {
+        for (let i = 0; i < values.length; i += 10) {
+          const [ts, open, high, low, close] = values.slice(i + 2, i + 7) as [
+            Date,
+            number,
+            number,
+            number,
+            number,
+          ];
+          const index = cached.findIndex((bar) => +bar.ts === +ts);
+          cached[index] = { ts, open, high, low, close, volume: null };
+        }
+        return Promise.resolve(0);
+      },
+    );
     const fetchCandles = jest.fn((_, __, from: number) =>
       Promise.resolve([finalPrevious, forming].filter((bar) => bar.ts >= from)),
     );
@@ -488,6 +507,7 @@ describe('CandleService', () => {
       jest
         .fn()
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([row(t, good.close)]),
     );
     const primary = makeProvider('massive', {
@@ -505,11 +525,14 @@ describe('CandleService', () => {
 
     expect(result.source).toBe('twelvedata');
     expect(result.candles[0].close).toBe(good.close);
-    expect(prisma.candle.upsert).toHaveBeenCalledTimes(1);
-    const [input] = (prisma.candle.upsert.mock.lastCall ?? []) as [unknown?];
-    expect(input).toMatchObject({
-      create: { high: good.high, source: 'twelvedata' },
-    });
+    expect(prisma.candle.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.candle.createMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({ high: good.high, source: 'twelvedata' }),
+        ],
+      }),
+    );
   });
 
   it('backs off on unresolved holes instead of fabricating bars or retrying on every request', async () => {
