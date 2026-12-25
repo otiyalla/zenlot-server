@@ -2,8 +2,10 @@ import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import {
   ECONOMIC_CALENDAR_SOURCE,
   type EconomicCalendarSource,
+  type SourceCoverage,
 } from './economic-calendar.source';
 import {
+  EconomicCoverage,
   EconomicEvent,
   EconomicEventsResponse,
 } from './economic-event.interface';
@@ -42,7 +44,10 @@ export class CalendarService {
       );
     }
 
-    const raw = await this.source.listEvents(from, to);
+    const [raw, sourceCoverage] = await Promise.all([
+      this.source.listEvents(from, to),
+      this.source.coverage(),
+    ]);
     const events = normalizeEvents(raw, from, to);
     return {
       from: from.toISOString(),
@@ -50,6 +55,7 @@ export class CalendarService {
       events,
       // Credit is only owed for sources that actually supplied events.
       attribution: events.length > 0 ? this.source.attribution() : [],
+      coverage: coverageFor(sourceCoverage, from, to),
     };
   }
 }
@@ -81,4 +87,31 @@ export function normalizeEvents(
   return kept
     .sort((a, b) => a.at - b.at || a.event.title.localeCompare(b.event.title))
     .map(({ event }) => event);
+}
+
+/**
+ * Clips the source's covered span to the requested window and says whether
+ * it covers all of it, part of it, or none.
+ */
+export function coverageFor(
+  source: SourceCoverage | null,
+  from: Date,
+  to: Date,
+): EconomicCoverage {
+  const updatedAt =
+    source?.updatedAt && !Number.isNaN(source.updatedAt.getTime())
+      ? source.updatedAt.toISOString()
+      : null;
+  const start = Math.max(source?.from.getTime() ?? NaN, from.getTime());
+  const end = Math.min(source?.to.getTime() ?? NaN, to.getTime());
+  if (!source || Number.isNaN(start) || Number.isNaN(end) || end <= start) {
+    return { status: 'unavailable', from: null, to: null, updatedAt };
+  }
+  const whole = start === from.getTime() && end === to.getTime();
+  return {
+    status: whole ? 'covered' : 'partial',
+    from: new Date(start).toISOString(),
+    to: new Date(end).toISOString(),
+    updatedAt,
+  };
 }

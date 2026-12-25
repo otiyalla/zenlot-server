@@ -27,6 +27,22 @@ export interface EconomicEvent {
   source: string;
 }
 
+/**
+ * How much of the requested window the source has complete data for.
+ * `covered`: the whole window; `partial`: part of it (`from`/`to` say which
+ * part); `unavailable`: none, so an empty `events` list proves nothing.
+ */
+export type EconomicCoverageStatus = 'covered' | 'partial' | 'unavailable';
+
+export interface EconomicCoverage {
+  status: EconomicCoverageStatus;
+  /** The covered part of the window as ISO instants; null when unavailable. */
+  from: string | null;
+  to: string | null;
+  /** When the source last refreshed its data; null when unknown. */
+  updatedAt: string | null;
+}
+
 export interface EconomicEventsResponse {
   /** Echo of the window that was searched, as ISO instants. */
   from: string;
@@ -35,4 +51,10 @@ export interface EconomicEventsResponse {
   events: EconomicEvent[];
   /** Credit lines the app must show next to the events, one per source used. */
   attribution: string[];
+  /**
+   * Whether the source has complete data for the window. Clients must not
+   * treat an empty `events` list as "no news" unless this is `covered` for
+   * the times they care about.
+   */
+  coverage: EconomicCoverage;
 }

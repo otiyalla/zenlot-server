@@ -19,6 +19,18 @@ export interface EconomicCalendarSource {
   listEvents(from: Date, to: Date): Promise<EconomicEvent[]>;
   /** Credit lines for the events this source returns, e.g. a BLS citation. */
   attribution(): string[];
+  /**
+   * The span the source has complete data for, and when it last refreshed;
+   * null when it has none. A schedule loaded a year ahead would report that
+   * year here.
+   */
+  coverage(): Promise<SourceCoverage | null>;
+}
+
+export interface SourceCoverage {
+  from: Date;
+  to: Date;
+  updatedAt: Date | null;
 }
 
 /** Returns no events until a real schedule source is connected. */
@@ -30,5 +42,9 @@ export class EmptyEconomicCalendarSource implements EconomicCalendarSource {
 
   attribution(): string[] {
     return [];
+  }
+
+  coverage(): Promise<SourceCoverage | null> {
+    return Promise.resolve(null);
   }
 }

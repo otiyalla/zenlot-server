@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   CalendarService,
   MAX_EVENTS_WINDOW_DAYS,
+  coverageFor,
   normalizeEvents,
 } from './calendar.service';
 import {
@@ -27,10 +28,16 @@ function event(overrides: Partial<EconomicEvent> = {}): EconomicEvent {
 function sourceWith(
   events: EconomicEvent[],
   attribution = ['Source: U.S. Bureau of Labor Statistics'],
+  covered: { from: Date; to: Date; updatedAt: Date | null } | null = {
+    from: new Date('2026-01-01T00:00:00Z'),
+    to: new Date('2028-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-20T00:00:00Z'),
+  },
 ): EconomicCalendarSource & { listEvents: jest.Mock } {
   return {
     listEvents: jest.fn().mockResolvedValue(events),
     attribution: () => attribution,
+    coverage: () => Promise.resolve(covered),
   };
 }
 
@@ -46,6 +53,24 @@ describe('CalendarService', () => {
       to: TO,
       events: [],
       attribution: [],
+      coverage: {
+        status: 'unavailable',
+        from: null,
+        to: null,
+        updatedAt: null,
+      },
+    });
+  });
+
+  it('reports covered when the source spans the window, even with no events', async () => {
+    const service = new CalendarService(sourceWith([]));
+    const result = await service.listEvents(FROM, TO);
+    expect(result.events).toEqual([]);
+    expect(result.coverage).toEqual({
+      status: 'covered',
+      from: FROM,
+      to: TO,
+      updatedAt: '2026-12-20T00:00:00.000Z',
     });
   });
 
@@ -137,5 +162,43 @@ describe('normalizeEvents', () => {
     );
     expect(result.map((e) => e.id)).toEqual(['a', 'b', 'late']);
     expect(result[0].scheduledAt).toBe('2026-12-10T13:30:00.000Z');
+  });
+});
+
+describe('coverageFor', () => {
+  const from = new Date(FROM);
+  const to = new Date(TO);
+
+  it('clips a span that ends inside the window and calls it partial', () => {
+    expect(
+      coverageFor(
+        {
+          from: new Date('2026-01-01T00:00:00Z'),
+          to: new Date('2026-12-15T00:00:00Z'),
+          updatedAt: null,
+        },
+        from,
+        to,
+      ),
+    ).toEqual({
+      status: 'partial',
+      from: FROM,
+      to: '2026-12-15T00:00:00.000Z',
+      updatedAt: null,
+    });
+  });
+
+  it('is unavailable when the span misses the window', () => {
+    expect(
+      coverageFor(
+        {
+          from: new Date('2027-02-01T00:00:00Z'),
+          to: new Date('2027-03-01T00:00:00Z'),
+          updatedAt: null,
+        },
+        from,
+        to,
+      ).status,
+    ).toBe('unavailable');
   });
 });
