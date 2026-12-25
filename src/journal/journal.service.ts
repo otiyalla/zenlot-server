@@ -482,27 +482,44 @@ export class JournalService {
     // A content save on a note that had no table when it was read. Write it
     // only if the note is still as read, so a table added meanwhile by
     // another device can't be overwritten by an app that can't keep it.
-    const { count } = await this.prisma.journal.updateMany({
-      where: {
-        id,
-        userId,
-        tradeId: journal.tradeId,
-        updatedAt: journal.updatedAt,
-      },
+    // One statement both writes and returns the row, so the result is this
+    // save's content and revision, never another save that landed just after.
+    const saved = await this.updateIfUnchanged(
+      { id, userId, tradeId: journal.tradeId, updatedAt: journal.updatedAt },
       data,
-    });
-    if (count === 0) return STALE_READ;
-    const saved = await this.prisma.journal.findFirst({
-      where: { id, userId },
-      include: SAFE_JOURNAL_AUTHOR_INCLUDE,
-    });
-    if (!saved) throw new NotFoundException('Journal not found');
-    return saved;
+    );
+    return saved ?? STALE_READ;
+  }
+
+  /**
+   * Updates the row only if it still matches `where` (including its
+   * `updatedAt`) and returns it as written, in one statement. Null when it no
+   * longer matches.
+   */
+  private async updateIfUnchanged(
+    where: Prisma.journalWhereUniqueInput,
+    data: Prisma.journalUpdateManyMutationInput,
+  ) {
+    try {
+      return await this.prisma.journal.update({
+        where,
+        data,
+        include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /**
    * Writes the edit only if the note is still at the revision the app started
-   * from, in one statement, so two saves of the same revision can't both
+   * from, in one statement that also returns the written row, so two saves of the same revision can't both
    * land. A stale or missing revision is refused and the latest note goes
    * back with the conflict, so the app can show it without losing its draft.
    */
@@ -523,23 +540,21 @@ export class JournalService {
     // Always move the revision forward, even within the same millisecond, so
     // the revision this save replaces can never match again.
     const updatedAt = new Date(Math.max(Date.now(), base.getTime() + 1));
-    const { count } = await this.prisma.journal.updateMany({
-      where: { id, userId, tradeId, updatedAt: base },
-      data: { ...data, updatedAt },
-    });
+    const saved = await this.updateIfUnchanged(
+      { id, userId, tradeId, updatedAt: base },
+      { ...data, updatedAt },
+    );
+    if (saved) return saved;
     const latest = await this.prisma.journal.findFirst({
       where: { id, userId },
       include: SAFE_JOURNAL_AUTHOR_INCLUDE,
     });
     if (!latest) throw new NotFoundException('Journal not found');
-    if (count === 0) {
-      throw new ConflictException({
-        code: JOURNAL_SAVE_ERROR_CODES.revisionConflict,
-        message: 'This journal entry changed since you started editing it.',
-        latest,
-      });
-    }
-    return latest;
+    throw new ConflictException({
+      code: JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+      message: 'This journal entry changed since you started editing it.',
+      latest,
+    });
   }
 
   remove(id: string) {

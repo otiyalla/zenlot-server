@@ -191,7 +191,6 @@ describe('JournalService', () => {
           editorState: null,
           updatedAt: readAt,
         });
-        prisma.journal.updateMany.mockResolvedValueOnce({ count: 1 });
 
         await service.updateByUser('journal-1', owner, {
           tradeId: 'trade-1',
@@ -202,7 +201,7 @@ describe('JournalService', () => {
         });
 
         // Content writes only land on the note as it was read (SCRUM-85).
-        expect(prisma.journal.updateMany).toHaveBeenCalledWith({
+        expect(prisma.journal.update).toHaveBeenCalledWith({
           where: {
             id: 'journal-1',
             userId: owner,
@@ -215,8 +214,8 @@ describe('JournalService', () => {
             editorState: '{}',
             tags: ['review'],
           },
+          include: SAFE_AUTHOR_INCLUDE,
         });
-        expect(prisma.journal.update).not.toHaveBeenCalled();
         expect(prisma.trade.findFirst).not.toHaveBeenCalled();
         expect(prisma.trade.update).not.toHaveBeenCalled();
       },

@@ -6,10 +6,12 @@ import {
 import { JournalService, JOURNAL_SAVE_ERROR_CODES } from './journal.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateJournalDto } from './dto/create-journal.dto';
+import { Prisma } from '../../prisma/generated/prisma/client';
 
 /**
  * SCRUM-85 save safeguards, against a small in-memory journal table whose
- * `updateMany` matches its `where` exactly the way one SQL UPDATE does.
+ * `update` matches its whole `where` (revision included) and returns the row
+ * as written, the way one SQL UPDATE ... RETURNING does.
  */
 
 const OWNER = '00000000-0000-4000-8000-000000000001';
@@ -90,8 +92,16 @@ function fakePrisma(rows: Row[]) {
           data: Partial<Row>;
         }) => {
           const row = rows.find((r) => matches(r, where));
-          if (!row) return Promise.reject(new Error('P2025'));
-          Object.assign(row, data, { updatedAt: new Date() });
+          if (!row) {
+            return Promise.reject(
+              new Prisma.PrismaClientKnownRequestError('No record found', {
+                code: 'P2025',
+                clientVersion: 'test',
+              }),
+            );
+          }
+          // @updatedAt moves on every write unless the save sets it itself.
+          Object.assign(row, { updatedAt: new Date() }, data);
           return Promise.resolve({ ...row });
         },
       ),
@@ -177,7 +187,7 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
     expect(saved).toMatchObject({ plainText: 'Week 51 edited' });
     expect(rows[0].plainText).toBe('Week 51 edited');
     expect(rows[0].updatedAt.getTime()).toBeGreaterThan(REVISION.getTime());
-    expect(prisma.journal.updateMany).toHaveBeenCalledWith(
+    expect(prisma.journal.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           id: 'journal-1',
@@ -187,7 +197,19 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
         },
       }),
     );
-    expect(prisma.journal.update).not.toHaveBeenCalled();
+  });
+
+  it('returns this save’s own row, not one written right after it', async () => {
+    const saved = (await edit({ plainText: 'Mine' })) as { updatedAt: Date };
+    const mine = new Date(saved.updatedAt);
+    // Another device saves the moment this one finishes.
+    rows[0].plainText = 'Theirs';
+    rows[0].updatedAt = new Date(mine.getTime() + 10);
+
+    expect(saved).toMatchObject({ plainText: 'Mine' });
+    expect(mine.getTime()).toBeLessThan(rows[0].updatedAt.getTime());
+    // The result came from the write itself; only the initial read used findFirst.
+    expect(prisma.journal.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it('rejects the older of two edits of the same note and returns the latest', async () => {
@@ -247,7 +269,6 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
         edit({ editorState, appVersion: undefined }),
         JOURNAL_SAVE_ERROR_CODES.tablesUnsupportedVersion,
       );
-      expect(prisma.journal.updateMany).not.toHaveBeenCalled();
       expect(prisma.journal.update).not.toHaveBeenCalled();
     },
   );
@@ -287,7 +308,11 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
 
     expect(rows[0].plainText).toBe('No tables here');
     // No version or revision needed, but the write only lands on the note as read.
-    expect(prisma.journal.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.journal.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ updatedAt: REVISION }) as unknown,
+      }),
+    );
   });
 
   it('re-checks an older app’s save when a table is added between its read and write', async () => {
@@ -313,7 +338,12 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
 
   it('gives up with a conflict if the note keeps changing under a save', async () => {
     rows[0].editorState = PLAIN_NOTE;
-    prisma.journal.updateMany.mockResolvedValue({ count: 0 });
+    prisma.journal.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('No record found', {
+        code: 'P2025',
+        clientVersion: 'test',
+      }),
+    );
 
     await expectCode(
       service.updateByUser('journal-1', OWNER, {
@@ -322,7 +352,7 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
       }),
       JOURNAL_SAVE_ERROR_CODES.revisionConflict,
     );
-    expect(prisma.journal.updateMany).toHaveBeenCalledTimes(3);
+    expect(prisma.journal.update).toHaveBeenCalledTimes(3);
   });
 
   it('lets an older app pin or archive a table note', async () => {
@@ -378,9 +408,14 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
   });
 
   it('reports a note deleted while it was being saved as not found', async () => {
-    prisma.journal.updateMany.mockImplementationOnce(() => {
+    prisma.journal.update.mockImplementationOnce(() => {
       rows.splice(0, 1);
-      return Promise.resolve({ count: 0 });
+      return Promise.reject(
+        new Prisma.PrismaClientKnownRequestError('No record found', {
+          code: 'P2025',
+          clientVersion: 'test',
+        }),
+      );
     });
 
     await expect(edit()).rejects.toBeInstanceOf(NotFoundException);
