@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { RiskProfileService } from './risk-profile.service';
 import { PortfolioService } from './portfolio.service';
 import { DrawdownService } from './drawdown.service';
@@ -13,11 +13,16 @@ import {
   validateActiveTradeGeometry as validateEngineActiveTradeGeometry,
 } from './engine';
 import {
+  ActiveTradeRiskView,
   executionToDirection,
   RiskCalculationView,
   toRiskCalculationView,
 } from './risk.mapper';
 import { CalculateRiskDto } from './dto/calculate-risk.dto';
+import {
+  assertAccountCurrencyMatches,
+  canonicalAccountCurrency,
+} from './account-currency-integrity';
 
 export interface CalculateRiskResult {
   calculation: RiskCalculationView;
@@ -26,6 +31,8 @@ export interface CalculateRiskResult {
 
 @Injectable()
 export class RiskCalculationService {
+  private readonly logger = new Logger(RiskCalculationService.name);
+
   constructor(
     private readonly rateResolver: RateResolverService,
     private readonly riskProfileService: RiskProfileService,
@@ -45,13 +52,20 @@ export class RiskCalculationService {
     dto: CalculateRiskDto,
     language: string = 'en',
   ): Promise<CalculateRiskResult> {
-    const { calculation, view, profile } = await this.compute(
-      userId,
+    const profile = await this.riskProfileService.getProfile(userId);
+    assertAccountCurrencyMatches(profile.accountCurrency, accountCurrency);
+    this.assertBalanceSet(profile.accountBalance);
+    const { calculation, view } = await this.compute(
       accountCurrency,
+      profile.accountBalance,
+      profile.maxRiskPerTradePct,
       dto,
       'prospective',
     );
-    const portfolio = await this.portfolioService.getSnapshot(userId);
+    const portfolio = await this.portfolioService.getSnapshot(
+      userId,
+      accountCurrency,
+    );
     const drawdown = await this.drawdownService.getState(userId);
     const governance = evaluateGovernance(
       calculation,
@@ -69,14 +83,84 @@ export class RiskCalculationService {
    * sizing, an active position may move its stop to/beyond entry to lock profit.
    * Governance is intentionally not re-run because this does not add a position
    * to the portfolio.
+   *
+   * Monetary values stay in `tradeCurrency`, the currency the trade was opened
+   * in. When the account now uses another currency, the balance is converted so
+   * the percentage compares like with like. A failed conversion must not block
+   * a protective stop, so the percentage is reported as null instead.
    */
   async calculateActiveTrade(
     userId: string,
-    accountCurrency: string,
+    tradeCurrency: string,
     dto: CalculateRiskDto,
-  ): Promise<RiskCalculationView> {
-    const { view } = await this.compute(userId, accountCurrency, dto, 'active');
-    return view;
+  ): Promise<ActiveTradeRiskView> {
+    const profile = await this.riskProfileService.getProfile(userId);
+    const sameCurrency =
+      canonicalAccountCurrency(profile.accountCurrency) ===
+      canonicalAccountCurrency(tradeCurrency);
+    const holdsLot = typeof dto.lot === 'number' && dto.lot > 0;
+    // Without a held lot the position is sized from the balance, so the balance
+    // has to be usable.
+    if (sameCurrency || !holdsLot) {
+      this.assertBalanceSet(profile.accountBalance);
+    }
+    const balance = sameCurrency
+      ? profile.accountBalance
+      : await this.convertBalance(
+          profile.accountBalance,
+          profile.accountCurrency,
+          tradeCurrency,
+          holdsLot,
+        );
+
+    const { view } = await this.compute(
+      tradeCurrency,
+      // With a held lot only the percentage and the sizing advice depend on the
+      // balance, and both are dropped below when it is unknown.
+      balance ?? 1,
+      profile.maxRiskPerTradePct,
+      dto,
+      'active',
+    );
+    const {
+      maxCapitalExposure: _maxCapitalExposure,
+      lotSize: _lotSize,
+      recommendedLotSizeRounded: _recommendedLotSizeRounded,
+      ...active
+    } = view;
+    // Zero exposure (a stop locking in profit) is 0% of any balance.
+    return balance === null && active.actualCapitalExposure !== 0
+      ? { ...active, capitalExposurePct: null }
+      : active;
+  }
+
+  /** The balance in the trade's currency, or null when it can't be verified
+   * and `optional` allows carrying on without it. */
+  private async convertBalance(
+    balance: number,
+    from: string,
+    to: string,
+    optional: boolean,
+  ): Promise<number | null> {
+    if (!(balance > 0)) return null;
+    try {
+      return balance * (await this.rateResolver.resolveCurrencyRate(from, to));
+    } catch (error) {
+      if (!optional) throw error;
+      // RateResolverService has already reported the provider failure.
+      this.logger.warn(
+        `No ${from}/${to} rate; leaving the exposure percentage unverified`,
+      );
+      return null;
+    }
+  }
+
+  private assertBalanceSet(balance: number): void {
+    if (!(balance > 0)) {
+      throw new BadRequestException(
+        'Set your account balance in your risk profile before calculating position size.',
+      );
+    }
   }
 
   validateActiveTradeGeometry(dto: CalculateRiskDto): void {
@@ -96,25 +180,16 @@ export class RiskCalculationService {
   }
 
   private async compute(
-    userId: string,
-    accountCurrency: string,
+    currency: string,
+    accountBalance: number,
+    maxRiskPct: number,
     dto: CalculateRiskDto,
     context: 'prospective' | 'active',
   ) {
-    const profile = await this.riskProfileService.getProfile(
-      userId,
-      accountCurrency,
-    );
-    if (!(profile.accountBalance > 0)) {
-      throw new BadRequestException(
-        'Set your account balance in your risk profile before calculating position size.',
-      );
-    }
-
     const direction = executionToDirection(dto.execution);
     const exchangeRate = await this.rateResolver.resolveExchangeRate(
       dto.symbol,
-      accountCurrency,
+      currency,
     );
 
     let calculation: RiskCalculation;
@@ -126,8 +201,8 @@ export class RiskCalculationService {
           entryPrice: dto.entry,
           stopPrice: dto.stopPrice,
           targetPrice: dto.targetPrice ?? null,
-          accountBalance: profile.accountBalance,
-          maxRiskPct: profile.maxRiskPerTradePct,
+          accountBalance,
+          maxRiskPct,
           exchangeRate,
           lot: dto.lot ?? null,
         },
@@ -143,7 +218,6 @@ export class RiskCalculationService {
     return {
       calculation,
       view: toRiskCalculationView(calculation, exchangeRate),
-      profile,
     };
   }
 }

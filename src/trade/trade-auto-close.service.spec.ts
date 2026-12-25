@@ -52,20 +52,32 @@ describe('TradeAutoCloseService', () => {
     takeProfit: { value: 1.11, pips: 10 },
   };
 
-  const createSubject = (trades: OpenTradeFixture[] = [openTrade]) => {
+  const createSubject = (
+    trades: OpenTradeFixture[] = [openTrade],
+    accountCurrency = trades[0]?.accountCurrency ?? 'USD',
+  ) => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue({ language: 'en' }) },
       trade: {
         findMany: jest.fn().mockResolvedValue(trades),
         // updateMany runs inside $transaction; expose the same mock on prisma
         // so existing assertions on prisma.trade.updateMany keep working.
         updateMany,
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...trades[0], status: 'reached_tp' }),
+        findUnique: jest.fn().mockImplementation(() => {
+          const close = updateMany.mock.lastCall?.[0] as
+            | { data?: Record<string, unknown> }
+            | undefined;
+          return Promise.resolve({
+            ...trades[0],
+            status: 'reached_tp',
+            ...(close?.data ?? {}),
+          });
+        }),
       },
       $transaction: jest.fn((cb: (tx: unknown) => unknown) =>
         cb({
+          $queryRaw: jest.fn().mockResolvedValue([{ accountCurrency }]),
           trade: { updateMany },
           // The auto-close path snapshots breach flags before/after settlement
           // to detect newly tripped circuit breakers for a drawdown push.
@@ -182,7 +194,7 @@ describe('TradeAutoCloseService', () => {
       expect(updateArg.data.status).toBe(status);
       expect(gateway.emitTradeClosed).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ id: 'trade-1', status: 'reached_tp' }),
+        expect.objectContaining({ id: 'trade-1', status }),
       );
     },
   );
@@ -202,6 +214,33 @@ describe('TradeAutoCloseService', () => {
       expect.anything(),
       'user-1',
       expect.closeTo(200, 6),
+    );
+  });
+
+  it('auto-closes a CAD trade without updating a USD ledger', async () => {
+    const { drawdown, gateway, prisma, quoteService, service } = createSubject(
+      [{ ...openTrade, accountCurrency: 'CAD' }],
+      'USD',
+    );
+    quoteService.fxRate
+      .mockResolvedValueOnce({ price: 1.11 })
+      .mockResolvedValueOnce({ price: 1.35 });
+
+    await service.scanOpenTrades();
+
+    expect(quoteService.fxRate).toHaveBeenCalledWith({
+      base: 'USD',
+      quote: 'CAD',
+    });
+    expect(getLastUpdateArg(prisma.trade.updateMany).data).toMatchObject({
+      balanceReviewRequired: true,
+      closedExchangeRate: 1.35,
+      pnl: expect.closeTo(270, 6),
+    });
+    expect(drawdown.settleRealizedPnL).not.toHaveBeenCalled();
+    expect(gateway.emitTradeClosed).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ balanceReviewRequired: true }),
     );
   });
 

@@ -19,7 +19,7 @@ describe('PortfolioService', () => {
 
   it("queries only the user's open trades", async () => {
     findMany.mockResolvedValue([]);
-    await service.getSnapshot('user-1');
+    await service.getSnapshot('user-1', 'USD');
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'user-1', status: 'open' } }),
     );
@@ -31,6 +31,7 @@ describe('PortfolioService', () => {
         id: 't1',
         symbol: 'EURUSD',
         execution: 'buy',
+        accountCurrency: 'usd',
         capitalExposure: 100,
         capitalExposurePct: 1,
       },
@@ -38,12 +39,13 @@ describe('PortfolioService', () => {
         id: 't2',
         symbol: 'USDJPY',
         execution: 'sell',
+        accountCurrency: 'USD',
         capitalExposure: 200,
         capitalExposurePct: 2,
       },
     ]);
 
-    const snapshot = await service.getSnapshot('user-1');
+    const snapshot = await service.getSnapshot('user-1', 'USD');
 
     expect(snapshot.openTradeCount).toBe(2);
     expect(snapshot.totalCapitalExposurePct).toBeCloseTo(3, 6);
@@ -54,18 +56,30 @@ describe('PortfolioService', () => {
     ]);
   });
 
+  it('rejects already-mixed exposures instead of adding incomparable amounts', async () => {
+    findMany.mockResolvedValue([
+      { accountCurrency: 'EUR', capitalExposure: 100, capitalExposurePct: 1 },
+      { accountCurrency: 'USD', capitalExposure: 200, capitalExposurePct: 2 },
+    ]);
+
+    await expect(service.getSnapshot('user-1', 'USD')).rejects.toMatchObject({
+      response: { code: 'PORTFOLIO_CURRENCY_MISMATCH' },
+    });
+  });
+
   it('treats null exposure (pre-engine trades) as 0', async () => {
     findMany.mockResolvedValue([
       {
         id: 't1',
         symbol: 'EURUSD',
         execution: 'buy',
+        accountCurrency: 'EUR',
         capitalExposure: null,
         capitalExposurePct: null,
       },
     ]);
 
-    const snapshot = await service.getSnapshot('user-1');
+    const snapshot = await service.getSnapshot('user-1', 'USD');
 
     expect(snapshot.totalCapitalExposurePct).toBe(0);
     expect(snapshot.totalCapitalExposure).toBe(0);

@@ -139,6 +139,42 @@ describe('TradeService', () => {
       takeProfit: { value: 1.12, pips: 20 },
     };
 
+    it('keeps recomputing an other-currency trade whose percentage is unverified', async () => {
+      findFirst.mockResolvedValue({
+        ...openTracked,
+        accountCurrency: 'INR',
+        capitalExposure: 5000,
+        capitalExposurePct: null,
+      });
+      calculate.mockResolvedValue({
+        actualCapitalExposure: 8291.7,
+        capitalExposurePct: null,
+        rewardPips: null,
+        pipValue: 830,
+        stopPrice: 1.0963,
+        stopDistancePips: 37,
+        targetPrice: null,
+        lotSizeRounded: 0.27,
+        exchangeRate: 83,
+      });
+
+      await service.updateForUser('t1', 'u1', {
+        id: 't1',
+        lot: 0.27,
+        stopLoss: { value: 1.0963, pips: 37 },
+      } as unknown as UpdateTradeDto);
+
+      expect(calculate).toHaveBeenCalledWith(
+        'u1',
+        'INR',
+        expect.objectContaining({ stopPrice: 1.0963, lot: 0.27 }),
+      );
+      expect(dataOf(update)).toMatchObject({
+        capitalExposure: 8291.7,
+        capitalExposurePct: null,
+      });
+    });
+
     beforeEach(() => {
       findFirst.mockResolvedValue(openTracked);
     });

@@ -1,3 +1,7 @@
+import {
+  canonicalAccountCurrency,
+  lockAccountCurrency,
+} from '../risk/account-currency-integrity';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
@@ -154,7 +158,10 @@ export class TradeAutoCloseService implements OnModuleInit {
               tradeError,
             );
             Sentry.captureException(tradeError, {
-              extra: { tradeId: trade.id, context: 'TradeAutoCloseService.closeTriggeredTrade' },
+              extra: {
+                tradeId: trade.id,
+                context: 'TradeAutoCloseService.closeTriggeredTrade',
+              },
             });
           }
         }
@@ -265,6 +272,10 @@ export class TradeAutoCloseService implements OnModuleInit {
         : null;
 
     const settlement = await this.prisma.$transaction(async (tx) => {
+      const { accountCurrency } = await lockAccountCurrency(tx, trade.userId);
+      const balanceReviewRequired =
+        canonicalAccountCurrency(accountCurrency) !==
+        canonicalAccountCurrency(trade.accountCurrency);
       const { count } = await tx.trade.updateMany({
         where: { id: trade.id, status: 'open' },
         data: {
@@ -276,11 +287,13 @@ export class TradeAutoCloseService implements OnModuleInit {
           status: trigger.status,
           pnl,
           rMultiple,
+          balanceReviewRequired,
         },
       });
       if (count === 0) {
         return null;
       }
+      if (balanceReviewRequired) return { before: null, after: null };
       // Snapshot the circuit-breaker flags before settlement so we can tell which
       // (if any) this close newly tripped, then push a drawdown alert for those.
       const before = await tx.drawdownState.findUnique({

@@ -45,6 +45,8 @@ model trade {
   // True when the user knowingly logged this trade despite a blocking governance
   // rule (this is a journal, not an execution platform — rules warn, never block).
   overridden          Boolean              @default(false)
+  // The original trade P&L was recorded but was not applied to live account balances.
+  balanceReviewRequired Boolean @default(false)
   pnl                 Float?
   rMultiple           Float?
   // Phase 2 (Trade Evaluation) — stop adjustments logged after open. Each entry:

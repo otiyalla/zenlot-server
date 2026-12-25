@@ -1,10 +1,20 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { riskProfile } from '../../prisma/generated/prisma/client';
+import { Prisma, riskProfile } from '../../prisma/generated/prisma/client';
 import { UpdateRiskProfileDto } from './dto/update-risk-profile.dto';
 import { DrawdownService } from './drawdown.service';
+import {
+  assertAccountCurrencyMatches,
+  lockAccountCurrency,
+} from './account-currency-integrity';
 
 const toNumber = (value: number | { toString(): string }): number =>
   typeof value === 'number' ? value : Number(value.toString());
@@ -71,14 +81,16 @@ export class RiskProfileService {
    */
   async getProfile(
     userId: string,
-    accountCurrency: string,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<RiskProfileResponse> {
-    const profile = await this.prisma.riskProfile.upsert({
+    const profile = await db.riskProfile.upsert({
       where: { userId },
       update: {},
       create: { userId },
+      include: { user: { select: { accountCurrency: true } } },
     });
-    return toRiskProfileResponse(profile, accountCurrency);
+    const { user, ...row } = profile;
+    return toRiskProfileResponse(row, user.accountCurrency);
   }
 
   /**
@@ -93,6 +105,11 @@ export class RiskProfileService {
     ipAddress?: string,
     userAgent?: string,
   ): Promise<RiskProfileResponse> {
+    const {
+      expectedAccountCurrency,
+      expectedAccountBalance,
+      ...updatedFields
+    } = dto;
     const data: RiskProfileScalarPatch = {};
 
     if (dto.maxRiskPerTradePct !== undefined)
@@ -114,6 +131,15 @@ export class RiskProfileService {
       data.accountBalance = roundCurrency(dto.accountBalance as number);
       data.lastBalanceSetAt = new Date();
       data.lastBalanceSource = 'manual';
+      const missing = Object.entries({
+        expectedAccountCurrency,
+        expectedAccountBalance,
+      })
+        .filter(([, value]) => value === undefined)
+        .map(([field]) => field);
+      if (missing.length > 0) {
+        this.handleMissingBalancePreconditions(missing, userId, userAgent);
+      }
     }
 
     // Circuit-breaker breaches are sticky until the period reset, so changing a
@@ -131,10 +157,28 @@ export class RiskProfileService {
     // PnL) shows a stale value. Do both writes in one transaction so they never
     // diverge.
     const profile = await this.prisma.$transaction(async (tx) => {
+      // A balance submitted concurrently with a currency change must not
+      // be silently interpreted in the new currency.
+      if (balanceChanged) {
+        const current = await lockAccountCurrency(tx, userId);
+        assertAccountCurrencyMatches(current.accountCurrency, accountCurrency);
+        // The current request may have authenticated after a currency change
+        // even though the user's balance draft was entered before it.
+        if (expectedAccountCurrency !== undefined) {
+          assertAccountCurrencyMatches(
+            current.accountCurrency,
+            expectedAccountCurrency,
+          );
+        }
+        if (expectedAccountBalance !== undefined) {
+          await this.assertBalanceUnchanged(tx, userId, expectedAccountBalance);
+        }
+      }
       const updated = await tx.riskProfile.upsert({
         where: { userId },
         update: data,
         create: { userId, ...data },
+        include: { user: { select: { accountCurrency: true } } },
       });
       if (balanceChanged) {
         await this.drawdownService.setManualBalance(
@@ -159,7 +203,7 @@ export class RiskProfileService {
         action: 'RISK_PROFILE_UPDATED',
         resource: 'riskProfile',
         resourceId: userId,
-        changes: { updated: dto },
+        changes: { updated: updatedFields },
         ipAddress,
         userAgent,
       });
@@ -171,6 +215,54 @@ export class RiskProfileService {
       });
     }
 
-    return toRiskProfileResponse(profile, accountCurrency);
+    const { user, ...row } = profile;
+    return toRiskProfileResponse(row, user.accountCurrency);
+  }
+
+  /**
+   * Installed app versions from before the preconditions existed can't say
+   * which currency a balance was typed in, or which saved balance it replaces.
+   * They keep working, with a warning so their remaining use can be measured,
+   * until RISK_BALANCE_PRECONDITION_REQUIRED is turned on (see
+   * docs/RISK_ACCOUNT_CURRENCY.md). Then both are required.
+   */
+  private handleMissingBalancePreconditions(
+    missing: string[],
+    userId: string,
+    userAgent?: string,
+  ): void {
+    if (process.env.RISK_BALANCE_PRECONDITION_REQUIRED === 'true') {
+      throw new HttpException(
+        {
+          code: 'ACCOUNT_BALANCE_PRECONDITION_REQUIRED',
+          message: 'Update Zenlot to change your account balance.',
+        },
+        HttpStatus.PRECONDITION_REQUIRED,
+      );
+    }
+    this.logger.warn(
+      `Balance written without ${missing.join(' and ')} (user ${userId}, ${userAgent ?? 'unknown client'})`,
+    );
+  }
+
+  /** Settlement takes the same user lock, so a trade that closed after the
+   * draft was started is always visible here. */
+  private async assertBalanceUnchanged(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    expectedBalance: number,
+  ): Promise<void> {
+    const saved = await tx.riskProfile.findUnique({
+      where: { userId },
+      select: { accountBalance: true },
+    });
+    const savedBalance = roundCurrency(toNumber(saved?.accountBalance ?? 0));
+    if (savedBalance !== roundCurrency(expectedBalance)) {
+      throw new ConflictException({
+        code: 'ACCOUNT_BALANCE_CHANGED',
+        message:
+          'Your account balance changed. Refresh and check the amount before saving.',
+      });
+    }
   }
 }

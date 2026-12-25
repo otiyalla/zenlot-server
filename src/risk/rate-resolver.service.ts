@@ -28,8 +28,20 @@ export class RateResolverService {
     symbol: string,
     accountCurrency: string,
   ): Promise<number> {
-    const quote = symbol.slice(3, 6).toUpperCase();
-    const account = accountCurrency.toUpperCase();
+    return this.resolveCurrencyRate(symbol.slice(3, 6), accountCurrency, {
+      symbol,
+    });
+  }
+
+  /** How many units of `to` one unit of `from` is worth, with the same
+   * inverse fallback and failure behaviour as {@link resolveExchangeRate}. */
+  async resolveCurrencyRate(
+    from: string,
+    to: string,
+    context: Record<string, string> = {},
+  ): Promise<number> {
+    const quote = from.toUpperCase();
+    const account = to.toUpperCase();
     if (quote === account) return 1;
 
     try {
@@ -41,7 +53,11 @@ export class RateResolverService {
     } catch (error) {
       this.logger.warn(`fxRate ${quote}/${account} failed; trying inverse`);
       Sentry.captureException(error, {
-        extra: { symbol, accountCurrency, context: 'resolveExchangeRate' },
+        extra: {
+          ...context,
+          accountCurrency: account,
+          context: 'resolveExchangeRate',
+        },
       });
     }
 
@@ -61,8 +77,8 @@ export class RateResolverService {
     } catch (error) {
       Sentry.captureException(error, {
         extra: {
-          symbol,
-          accountCurrency,
+          ...context,
+          accountCurrency: account,
           context: 'resolveExchangeRate.inverse',
         },
       });
