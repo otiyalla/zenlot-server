@@ -117,6 +117,7 @@ describe('RiskProfileService', () => {
       // No balance touched → no reconciliation stamp.
       expect(arg.update).not.toHaveProperty('lastBalanceSource');
       expect(arg.update).not.toHaveProperty('lastBalanceSetAt');
+      expect(arg.update).not.toHaveProperty('balanceEpoch');
       // …and the drawdown row is left untouched.
       expect(setManualBalance).not.toHaveBeenCalled();
       expect(reconcileBreachFlags).not.toHaveBeenCalled();
@@ -335,6 +336,9 @@ describe('RiskProfileService', () => {
       expect(arg.update.accountBalance).toBe(10000);
       expect(arg.update.lastBalanceSource).toBe('manual');
       expect(arg.update.lastBalanceSetAt).toBeInstanceOf(Date);
+      // A manual balance is a rebase for settlement reversals (SCRUM-94).
+      expect(arg.update.balanceEpoch).toEqual({ increment: 1 });
+      expect(arg.create).not.toHaveProperty('balanceEpoch');
     });
 
     it('syncs the new balance into the drawdown row, in the same transaction', async () => {

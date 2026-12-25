@@ -1,4 +1,8 @@
 import {
+  NOT_APPLIED_EVIDENCE,
+  recordAppliedSettlement,
+} from '../risk/settlement-evidence';
+import {
   canonicalAccountCurrency,
   lockAccountCurrency,
 } from '../risk/account-currency-integrity';
@@ -288,6 +292,7 @@ export class TradeAutoCloseService implements OnModuleInit {
           pnl,
           rMultiple,
           balanceReviewRequired,
+          ...NOT_APPLIED_EVIDENCE,
         },
       });
       if (count === 0) {
@@ -306,7 +311,17 @@ export class TradeAutoCloseService implements OnModuleInit {
       });
       // Reflect the realized PnL on the account balance + drawdown (no-op if the
       // user has no risk profile). Atomic with the trade close.
-      await this.drawdownService.settleRealizedPnL(tx, trade.userId, pnl);
+      const applied = await this.drawdownService.settleRealizedPnL(
+        tx,
+        trade.userId,
+        pnl,
+      );
+      await recordAppliedSettlement(
+        tx,
+        trade.id,
+        applied,
+        trade.accountCurrency,
+      );
       const after = await tx.drawdownState.findUnique({
         where: { userId: trade.userId },
         select: {

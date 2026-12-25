@@ -534,6 +534,44 @@ describe('TradeLogService.closeTrade', () => {
     );
   });
 
+  it('records the exact applied delta as settlement evidence (SCRUM-94)', async () => {
+    const { service, txUpdateMany, txUpdate } = makeService({
+      findUnique: jest.fn().mockResolvedValue(openTrade),
+      settleRealizedPnL: jest
+        .fn()
+        .mockResolvedValue({ appliedPnl: 100, balanceEpoch: 4 }),
+    });
+
+    await service.closeTrade('u1', 't1', 1.105);
+
+    // The claim starts as not applied; evidence is upgraded only once the
+    // balance change succeeded in the same transaction.
+    expect(dataOf(txUpdateMany)).toMatchObject({
+      settlementState: 'verified_not_applied',
+      settledPnl: null,
+    });
+    expect(txUpdate).toHaveBeenCalledWith({
+      where: { id: 't1' },
+      data: expect.objectContaining({
+        settlementState: 'verified_applied',
+        settledPnl: 100,
+        settledCurrency: 'USD',
+        settledBalanceEpoch: 4,
+      }),
+    });
+  });
+
+  it('keeps verified_not_applied evidence when no profile settled the close', async () => {
+    const { service, txUpdate } = makeService({
+      findUnique: jest.fn().mockResolvedValue(openTrade),
+      settleRealizedPnL: jest.fn().mockResolvedValue(null),
+    });
+
+    await service.closeTrade('u1', 't1', 1.105);
+
+    expect(txUpdate).not.toHaveBeenCalled();
+  });
+
   it('closes a CAD trade in CAD while leaving the current USD balance alone', async () => {
     const resolveExchangeRate = jest.fn().mockResolvedValue(1.35);
     const { service, txUpdateMany, settleRealizedPnL } = makeService({
@@ -1201,44 +1239,42 @@ describe('TradeLogService.applyStopAdjustment', () => {
 });
 
 describe('TradeLogService.deleteTrade', () => {
-  const baseTrade = {
+  // A close that settled in the current epoch and currency (SCRUM-94).
+  const applied = {
     id: 't1',
     userId: 'u1',
     symbol: 'EURUSD',
-    pnl: null as number | null,
-    status: 'open',
+    accountCurrency: 'USD',
+    status: 'closed_in_profit',
+    pnl: 100.12345,
+    settlementState: 'verified_applied',
+    settledPnl: 100.12,
+    settledCurrency: 'USD',
+    settledBalanceEpoch: 2,
   };
-
-  it('does not reverse review-pending PnL even if the current currency matches', async () => {
-    const { service, applyBalanceDelta, profileUpdate } = makeService({
-      findFirst: jest.fn().mockResolvedValue({
-        id: 't1',
-        userId: 'u1',
-        pnl: 135,
-        status: 'closed_in_profit',
-        accountCurrency: 'CAD',
-        balanceReviewRequired: true,
-      }),
-      lockedCurrency: 'CAD',
-    });
-    await service.deleteTrade('u1', 't1');
-    expect(applyBalanceDelta).not.toHaveBeenCalled();
-    expect(profileUpdate).not.toHaveBeenCalled();
-  });
+  const profileAtEpoch = (epoch: number) =>
+    jest.fn().mockResolvedValue({ userId: 'u1', balanceEpoch: epoch });
 
   it('deletes an open trade without touching balance/drawdown', async () => {
-    const findFirst = jest
-      .fn()
-      .mockResolvedValue({ ...baseTrade, status: 'open', pnl: null });
     const { service, txDelete, applyBalanceDelta, profileUpdate } = makeService(
       {
-        findFirst,
+        findFirst: jest.fn().mockResolvedValue({
+          id: 't1',
+          userId: 'u1',
+          status: 'open',
+          pnl: null,
+          settlementState: null,
+        }),
       },
     );
 
     const result = await service.deleteTrade('u1', 't1');
 
-    expect(result).toEqual({ deleted: true });
+    expect(result).toEqual({
+      deleted: true,
+      balanceReversed: false,
+      balanceReviewRequired: false,
+    });
     expect(txDelete).toHaveBeenCalledWith({
       where: { id: 't1', userId: 'u1' },
     });
@@ -1246,117 +1282,153 @@ describe('TradeLogService.deleteTrade', () => {
     expect(profileUpdate).not.toHaveBeenCalled();
   });
 
-  it('deletes a neutral-closed trade without reversing PnL', async () => {
-    // The legacy neutral 'closed' status never settled PnL, so even a stray pnl
-    // value must not be reversed.
-    const findFirst = jest
-      .fn()
-      .mockResolvedValue({ ...baseTrade, status: 'closed', pnl: 50 });
-    const { service, txDelete, applyBalanceDelta, profileUpdate } = makeService(
-      {
-        findFirst,
-      },
-    );
-
-    await service.deleteTrade('u1', 't1');
-
-    expect(txDelete).toHaveBeenCalledWith({
-      where: { id: 't1', userId: 'u1' },
+  it('reverses exactly the verified settledPnl, never pnl', async () => {
+    const { service, applyBalanceDelta, profileUpdate } = makeService({
+      findFirst: jest.fn().mockResolvedValue(applied),
+      profileFindUnique: profileAtEpoch(2),
     });
-    expect(applyBalanceDelta).not.toHaveBeenCalled();
-    expect(profileUpdate).not.toHaveBeenCalled();
-  });
 
-  it('reverses a settled profit (closed_in_profit): decrements balance + recomputes drawdown', async () => {
-    const findFirst = jest.fn().mockResolvedValue({
-      ...baseTrade,
-      status: 'closed_in_profit',
-      pnl: 100,
-    });
-    const { service, txDelete, applyBalanceDelta, profileUpdate } = makeService(
-      {
-        findFirst,
-      },
-    );
+    const result = await service.deleteTrade('u1', 't1');
 
-    await service.deleteTrade('u1', 't1');
-
-    expect(txDelete).toHaveBeenCalledWith({
-      where: { id: 't1', userId: 'u1' },
-    });
-    // Reversal is the inverse of settleRealizedPnL: -pnl.
+    expect(result).toMatchObject({ balanceReversed: true });
     expect(applyBalanceDelta).toHaveBeenCalledWith(
       expect.anything(),
       'u1',
-      -100,
+      -100.12,
     );
     expect(profileUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { userId: 'u1' },
         data: expect.objectContaining({
-          accountBalance: { decrement: 100 },
+          accountBalance: { decrement: 100.12 },
         }),
       }),
     );
   });
 
-  it('reverses a settled loss (closed_in_loss): adds the loss back to balance', async () => {
-    const findFirst = jest
-      .fn()
-      .mockResolvedValue({ ...baseTrade, status: 'closed_in_loss', pnl: -100 });
+  it('reverses a verified loss by adding it back', async () => {
+    const { service, applyBalanceDelta } = makeService({
+      findFirst: jest.fn().mockResolvedValue({
+        ...applied,
+        status: 'reached_sl',
+        pnl: -50,
+        settledPnl: '-50.00',
+      }),
+      profileFindUnique: profileAtEpoch(2),
+    });
+
+    await service.deleteTrade('u1', 't1');
+
+    expect(applyBalanceDelta).toHaveBeenCalledWith(expect.anything(), 'u1', 50);
+  });
+
+  it.each([
+    [
+      'verified_not_applied (imported or skipped close)',
+      'verified_not_applied',
+    ],
+    ['a neutral close', 'verified_not_applied'],
+  ])('never reverses %s', async (_label, settlementState) => {
     const { service, applyBalanceDelta, profileUpdate } = makeService({
-      findFirst,
-    });
-
-    await service.deleteTrade('u1', 't1');
-
-    // -(-100) = +100 restored.
-    expect(applyBalanceDelta).toHaveBeenCalledWith(
-      expect.anything(),
-      'u1',
-      100,
-    );
-    expect(profileUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          accountBalance: { decrement: -100 },
-        }),
+      findFirst: jest.fn().mockResolvedValue({
+        ...applied,
+        settlementState,
+        settledPnl: null,
       }),
-    );
-  });
-
-  it('reverses an auto-closed trade (reached_tp settles PnL too)', async () => {
-    const findFirst = jest
-      .fn()
-      .mockResolvedValue({ ...baseTrade, status: 'reached_tp', pnl: 75 });
-    const { service, applyBalanceDelta } = makeService({ findFirst });
-
-    await service.deleteTrade('u1', 't1');
-
-    expect(applyBalanceDelta).toHaveBeenCalledWith(
-      expect.anything(),
-      'u1',
-      -75,
-    );
-  });
-
-  it('treats a settled-status trade with null/0 pnl as a safe no-op', async () => {
-    const findFirst = jest.fn().mockResolvedValue({
-      ...baseTrade,
-      status: 'closed_in_profit',
-      pnl: null,
+      profileFindUnique: profileAtEpoch(2),
     });
-    const { service, txDelete, applyBalanceDelta, profileUpdate } = makeService(
-      {
-        findFirst,
-      },
-    );
 
-    await service.deleteTrade('u1', 't1');
+    const result = await service.deleteTrade('u1', 't1');
 
-    expect(txDelete).toHaveBeenCalled();
+    expect(result).toMatchObject({
+      balanceReversed: false,
+      balanceReviewRequired: false,
+    });
     expect(applyBalanceDelta).not.toHaveBeenCalled();
     expect(profileUpdate).not.toHaveBeenCalled();
+  });
+
+  it('flags a legacy settled close for review instead of guessing', async () => {
+    const { service, applyBalanceDelta, profileUpdate } = makeService({
+      findFirst: jest.fn().mockResolvedValue({
+        ...applied,
+        settlementState: 'legacy_unknown',
+        settledPnl: null,
+        settledCurrency: null,
+        settledBalanceEpoch: null,
+      }),
+      profileFindUnique: profileAtEpoch(0),
+    });
+
+    const result = await service.deleteTrade('u1', 't1');
+
+    expect(result).toEqual({
+      deleted: true,
+      balanceReversed: false,
+      balanceReviewRequired: true,
+      balanceReviewReason: 'legacy_unknown',
+    });
+    expect(applyBalanceDelta).not.toHaveBeenCalled();
+    expect(profileUpdate).not.toHaveBeenCalled();
+  });
+
+  it('needs no review for a legacy close with no P&L', async () => {
+    const { service } = makeService({
+      findFirst: jest.fn().mockResolvedValue({
+        ...applied,
+        pnl: 0,
+        settlementState: 'legacy_unknown',
+        settledPnl: null,
+      }),
+    });
+
+    await expect(service.deleteTrade('u1', 't1')).resolves.toMatchObject({
+      balanceReviewRequired: false,
+    });
+  });
+
+  it.each([
+    ['the balance was manually rebased', { epoch: 3 }, 'balance_rebased'],
+    ['the account currency changed', { currency: 'CAD' }, 'currency_changed'],
+    ['the risk profile is gone', { noProfile: true }, 'no_risk_profile'],
+  ])(
+    'flags review without reversing when %s',
+    async (
+      _label,
+      change: { epoch?: number; currency?: string; noProfile?: boolean },
+      reason,
+    ) => {
+      const { service, applyBalanceDelta, profileUpdate } = makeService({
+        findFirst: jest.fn().mockResolvedValue(applied),
+        lockedCurrency: change.currency ?? 'USD',
+        profileFindUnique: change.noProfile
+          ? jest.fn().mockResolvedValue(null)
+          : profileAtEpoch(change.epoch ?? 2),
+      });
+
+      const result = await service.deleteTrade('u1', 't1');
+
+      expect(result).toMatchObject({
+        balanceReversed: false,
+        balanceReviewRequired: true,
+        balanceReviewReason: reason,
+      });
+      expect(applyBalanceDelta).not.toHaveBeenCalled();
+      expect(profileUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('treats a verified zero settlement as a safe no-op', async () => {
+    const { service, applyBalanceDelta } = makeService({
+      findFirst: jest.fn().mockResolvedValue({ ...applied, settledPnl: 0 }),
+      profileFindUnique: profileAtEpoch(2),
+    });
+
+    await expect(service.deleteTrade('u1', 't1')).resolves.toMatchObject({
+      balanceReversed: false,
+      balanceReviewRequired: false,
+    });
+    expect(applyBalanceDelta).not.toHaveBeenCalled();
   });
 
   it('404s when the trade does not belong to the user', async () => {
@@ -1367,59 +1439,5 @@ describe('TradeLogService.deleteTrade', () => {
       NotFoundException,
     );
     expect(txDelete).not.toHaveBeenCalled();
-  });
-
-  it('deletes a settled trade with no risk profile without crashing (settlement was a no-op)', async () => {
-    // An auto-closed trade (reached_tp) can carry a stored pnl while the user has
-    // no risk profile, because settleRealizedPnL no-ops without a profile. Delete
-    // must mirror that gate — skip the reversal rather than throwing P2025 on a
-    // missing riskProfile row.
-    const findFirst = jest
-      .fn()
-      .mockResolvedValue({ ...baseTrade, status: 'reached_tp', pnl: 75 });
-    const profileFindUnique = jest.fn().mockResolvedValue(null);
-    const { service, txDelete, applyBalanceDelta, profileUpdate } = makeService(
-      {
-        findFirst,
-        profileFindUnique,
-      },
-    );
-
-    const result = await service.deleteTrade('u1', 't1');
-
-    expect(result).toEqual({ deleted: true });
-    expect(txDelete).toHaveBeenCalledWith({
-      where: { id: 't1', userId: 'u1' },
-    });
-    expect(applyBalanceDelta).not.toHaveBeenCalled();
-    expect(profileUpdate).not.toHaveBeenCalled();
-  });
-
-  it('rounds a fractional settled pnl to 2dp so the reversal is the exact inverse', async () => {
-    // Settlement applied roundCurrency(pnl); the stored trade.pnl is raw. Reversal
-    // must decrement the same rounded value, not the raw 5-dp number.
-    const findFirst = jest.fn().mockResolvedValue({
-      ...baseTrade,
-      status: 'closed_in_profit',
-      pnl: 100.12345,
-    });
-    const { service, applyBalanceDelta, profileUpdate } = makeService({
-      findFirst,
-    });
-
-    await service.deleteTrade('u1', 't1');
-
-    expect(applyBalanceDelta).toHaveBeenCalledWith(
-      expect.anything(),
-      'u1',
-      -100.12,
-    );
-    expect(profileUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          accountBalance: { decrement: 100.12 },
-        }),
-      }),
-    );
   });
 });

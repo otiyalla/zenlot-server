@@ -15,6 +15,7 @@ import { Prisma, trade } from '../../prisma/generated/prisma/client';
 import { RiskCalculationService } from '../risk/risk-calculation.service';
 import { isRiskTracked } from '../risk/risk.mapper';
 import { SETTLED_STATUSES, TradeLogService } from '../risk/trade-log.service';
+import { NOT_APPLIED_EVIDENCE } from '../risk/settlement-evidence';
 import { assertTradeNoteHasNoTable } from '../journal/journal-tables.util';
 
 /**
@@ -337,17 +338,39 @@ export class TradeService {
       );
     }
 
-    const riskPatch = await this.buildRiskRecompute(
-      userId,
-      existing,
-      updateTradeDto,
-    );
+    const riskPatch =
+      (await this.buildRiskRecompute(userId, existing, updateTradeDto)) ??
+      this.neutralSettlementPatch(existing.status, finalStatus);
     return this.update(
       id,
       updateTradeDto,
       riskPatch ?? undefined,
       preservePlannedRr,
     );
+  }
+
+  /**
+   * Settlement evidence for status changes that never settle (SCRUM-94): a
+   * neutral close provably applied nothing to the balance, and a neutral
+   * close reopened is unsettled again.
+   */
+  private neutralSettlementPatch(
+    from: string,
+    to: string,
+  ): Prisma.tradeUpdateInput | null {
+    if (from === 'open' && to !== 'open') {
+      return { ...NOT_APPLIED_EVIDENCE };
+    }
+    if (from !== 'open' && to === 'open') {
+      return {
+        settlementState: null,
+        settledPnl: null,
+        settledCurrency: null,
+        settledAt: null,
+        settledBalanceEpoch: null,
+      };
+    }
+    return null;
   }
 
   /**
