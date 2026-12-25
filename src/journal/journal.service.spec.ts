@@ -187,7 +187,10 @@ describe('JournalService', () => {
           tradeId: null,
           updatedAt: readAt,
         },
-        data: { title: 'Updated review', updatedAt: expect.any(Date) as unknown },
+        data: {
+          title: 'Updated review',
+          updatedAt: expect.any(Date) as unknown,
+        },
         include: SAFE_AUTHOR_INCLUDE,
       });
       expect(prisma.trade.update).not.toHaveBeenCalled();
