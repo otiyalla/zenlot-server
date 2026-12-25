@@ -5,7 +5,10 @@ import {
   emailParagraph,
   renderCustomerEmail,
 } from './customer-email-card';
-import { resolveSupportedEmailLanguage } from './language.util';
+import {
+  resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
+} from './language.util';
 import { escapeHtml, toHtmlName, toPlainName } from './name.util';
 
 const INSTAGRAM_URL = 'https://www.instagram.com/zenlot_app/';
@@ -14,7 +17,8 @@ const heroAlt = {
   en: 'Check your trading plan, set your risk, and review the trade.',
   fr: 'Vérifiez votre plan de trading, définissez votre risque et analysez votre trade.',
   es: 'Revisa tu plan de trading, define tu riesgo y repasa la operación.',
-} as const;
+  hi: 'अपना ट्रेडिंग प्लान देखें, अपना रिस्क तय करें और ट्रेड का रिव्यू करें।',
+} as const satisfies Record<SupportedEmailLanguage, string>;
 
 const resolveHeroImageUrl = (value?: string): string | undefined => {
   if (!value?.trim()) return undefined;
@@ -144,7 +148,33 @@ export const buildWelcomeTemplate = ({
       footer:
         'El proceso antes que el resultado: construyamos la disciplina que se acumula.',
     },
-  };
+    // Conversational Hindi; trading terms as Indian traders say them (SCRUM-90).
+    hi: {
+      subject: `Zenlot में आपका स्वागत है, ${plainName} — चलिए आपकी ट्रेडिंग में अनुशासन लाते हैं`,
+      heading: `Zenlot में आपका स्वागत है, ${htmlName}`,
+      planTitle: 'अपने ट्रेडिंग प्लान से शुरुआत करें',
+      recoveryTitle: 'अकाउंट रिकवरी सेट करें',
+      intro:
+        'Zenlot आपको ट्रेडिंग का रिस्क मैनेज करने और अनुशासन बनाने में मदद करता है। यह देखता है कि आपने अपना तरीका फ़ॉलो किया या नहीं, सिर्फ़ यह नहीं कि ट्रेड में पैसा बना या नहीं।',
+      milestoneIntro: 'Zenlot में आप ये कर सकते हैं:',
+      bulletOne:
+        'पोज़िशन साइज़ कैलकुलेट करें और एक्सपोज़र व ड्रॉडाउन की चेतावनियाँ देखें। हर ट्रेड का फ़ैसला आपके हाथ में रहता है।',
+      bulletTwo: 'एंट्री से पहले अपने प्लान के हिसाब से सेटअप जाँचें।',
+      bulletThree: 'नतीजा कुछ भी हो, देखें कि आपका तरीका सही था या नहीं।',
+      bulletFour:
+        'कुछ ट्रेड दर्ज करने के बाद अपनी बार-बार दोहराई जाने वाली आदतें पहचानें।',
+      ctaIntro:
+        'पोज़िशन लेने से पहले अपनी रिस्क लिमिट सेट करें और तय करें कि अच्छा ट्रेड कैसा दिखता है।',
+      ctaLabel: 'Zenlot खोलें',
+      recoveryTip:
+        'जब तक आप अपना साइन-इन ईमेल खोल सकते हैं, <strong>प्रोफ़ाइल → सिक्योरिटी → रिकवरी कोड</strong> पर जाएँ। अपना कोड किसी सुरक्षित जगह सेव करें।',
+      instagramMessage: 'ट्रेडिंग अनुशासन की टिप्स के लिए Instagram पर देखें',
+      instagramSafety: 'हम कभी भी पैसों के लिए DM नहीं करते।',
+      supportMessage: 'कोई सवाल या सुझाव? इस ईमेल का जवाब दें या संपर्क करें:',
+      footer:
+        'नतीजे से पहले तरीका — चलिए वह अनुशासन बनाते हैं जो समय के साथ बढ़ता है।',
+    },
+  } satisfies Record<SupportedEmailLanguage, Record<string, string>>;
 
   const copy = copyByLanguage[supportedLanguage];
 
@@ -171,7 +201,7 @@ export const buildWelcomeTemplate = ({
       ]),
       mentionRecovery ? emailPanel(copy.recoveryTitle, copy.recoveryTip) : '',
       emailParagraph(
-        `${copy.instagramMessage} <a href="${INSTAGRAM_URL}" style="color:#1857a7;">@zenlot_app</a>${supportedLanguage === 'en' ? ' on Instagram.' : '.'} ${copy.instagramSafety}`,
+        `${copy.instagramMessage} <a href="${INSTAGRAM_URL}" style="color:#1857a7;">@zenlot_app</a>${supportedLanguage === 'en' ? ' on Instagram.' : supportedLanguage === 'hi' ? '।' : '.'} ${copy.instagramSafety}`,
       ),
       emailParagraph(
         `${copy.supportMessage} <a href="mailto:${safeSupport}" style="color:#1857a7;">${safeSupport}</a>.`,

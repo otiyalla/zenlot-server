@@ -6,6 +6,7 @@ import {
 import {
   getLocaleForLanguage,
   resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
 } from './language.util';
 import { escapeHtml, toHtmlName } from './name.util';
 
@@ -73,7 +74,20 @@ export const buildAccountDeletionCancelledTemplate = ({
         'Si <strong>no</strong> solicitaste este cambio, contacta a nuestro equipo de soporte en',
       footerTeam: 'Equipo de soporte de Zenlot',
     },
-  };
+    hi: {
+      subject: 'अकाउंट डिलीट करना रद्द हुआ - Zenlot',
+      headline: 'अकाउंट डिलीट करना रद्द हुआ',
+      unexpected: 'डिलीट करना आपने रद्द नहीं किया?',
+      contact: 'इस पते पर Zenlot सपोर्ट से संपर्क करें:',
+      greeting: 'नमस्ते',
+      cancelledMessage:
+        'तय किया गया डिलीट रद्द हो गया है। आपका अकाउंट और उसका डेटा अब भी मौजूद है।',
+      cancellationLabel: 'रद्द होने की पुष्टि',
+      securityMessage:
+        'अगर यह बदलाव आपने <strong>नहीं</strong> किया, तो कृपया इस पते पर हमारी सपोर्ट टीम से संपर्क करें:',
+      footerTeam: 'Zenlot सपोर्ट टीम',
+    },
+  } satisfies Record<SupportedEmailLanguage, Record<string, string>>;
 
   const copy = copyByLanguage[supportedLanguage];
 

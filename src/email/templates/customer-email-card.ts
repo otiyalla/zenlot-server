@@ -29,7 +29,11 @@ const tags = {
   en: { security: 'ACCOUNT SECURITY', welcome: 'GETTING STARTED' },
   fr: { security: 'SÉCURITÉ DU COMPTE', welcome: 'BIEN DÉMARRER' },
   es: { security: 'SEGURIDAD DE LA CUENTA', welcome: 'PRIMEROS PASOS' },
-} as const;
+  hi: { security: 'अकाउंट की सिक्योरिटी', welcome: 'शुरुआत' },
+} as const satisfies Record<
+  SupportedEmailLanguage,
+  { security: string; welcome: string }
+>;
 
 export const renderCustomerEmail = (
   locale: SupportedEmailLanguage,

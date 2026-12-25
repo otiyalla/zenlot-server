@@ -27,5 +27,14 @@ describe('getCorrelatedPairs', () => {
       'événements de grande ampleur',
     );
     expect(CORRELATION_DISCLAIMER('es')).toContain('alto impacto');
+    expect(CORRELATION_DISCLAIMER('hi')).toContain('कोरिलेशन');
+  });
+
+  it('resolves regional language tags for the disclaimer', () => {
+    expect(CORRELATION_DISCLAIMER('hi-IN')).toBe(CORRELATION_DISCLAIMER('hi'));
+    expect(CORRELATION_DISCLAIMER('hi_IN')).toBe(CORRELATION_DISCLAIMER('hi'));
+    expect(CORRELATION_DISCLAIMER('fr-CA')).toBe(CORRELATION_DISCLAIMER('fr'));
+    expect(CORRELATION_DISCLAIMER('es-419')).toBe(CORRELATION_DISCLAIMER('es'));
+    expect(CORRELATION_DISCLAIMER('de')).toBe(CORRELATION_DISCLAIMER('en'));
   });
 });

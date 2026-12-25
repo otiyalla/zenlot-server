@@ -9,7 +9,7 @@
  *
  * Logic keys (`rule`, pattern `type`) stay stable/English for audit and
  * detection; only the human-readable `message` / `metric` text is localized.
- * EN, FR, and ES are required.
+ * EN, FR, ES, and HI are required.
  */
 
 import { resolveLanguage, Language } from '../../risk/engine/i18n';
@@ -59,6 +59,17 @@ const VIOLATION_MESSAGES: Record<
     timeConfluenceRequired:
       'Tu plan exige confluencia horaria — la entrada está fuera de la ventana horaria',
   },
+  // Conversational Hindi; trading terms as Indian traders say them (SCRUM-90).
+  hi: {
+    momentumAlignment:
+      'आपके प्लान में मोमेंटम का मेल ज़रूरी है — बड़े टाइमफ़्रेम की दिशा साफ़ नहीं है या छोटे टाइमफ़्रेम में रिवर्सल नहीं हुआ',
+    patternRequired:
+      'आपके प्लान में साफ़ पैटर्न ज़रूरी है — कोई पैटर्न नहीं बताया गया',
+    priceZoneRequired:
+      'आपके प्लान में किसी अहम प्राइस लेवल पर एंट्री ज़रूरी है — कोई लेवल नहीं बताया गया',
+    timeConfluenceRequired:
+      'आपके प्लान में टाइम कॉन्फ़्लुएंस ज़रूरी है — एंट्री चुने हुए समय से बाहर है',
+  },
 };
 
 const STOP_PLACEMENT_MESSAGE: Record<
@@ -71,6 +82,8 @@ const STOP_PLACEMENT_MESSAGE: Record<
     `Votre plan spécifie des stops ${planned} — déclaré comme ${declared}`,
   es: (planned, declared) =>
     `Tu plan especifica stops ${planned} — declarado como ${declared}`,
+  hi: (planned, declared) =>
+    `आपके प्लान में ${planned} स्टॉप तय है — आपने ${declared} बताया`,
 };
 
 /** Localized message for a non-templated violation rule, falling back to EN. */
@@ -176,6 +189,25 @@ const PATTERN_METRICS: Record<Language, Record<string, MetricBuilder>> = {
       `${p.pct}% de las operaciones con disparador objetivo entraron más allá del disparador declarado`,
     weak_setup_bias: (p) =>
       `${p.pct}% de las operaciones obtuvieron una calidad de configuración por debajo de 55`,
+  },
+  hi: {
+    early_exit: (p) =>
+      `जीतने वाले ${p.pct}% ट्रेड टारगेट से पहले बंद कर दिए गए`,
+    revenge_trading: (p) =>
+      `लॉस के बाद 4 घंटे में प्लान फ़ॉलो करना ${p.overall} से गिरकर ${p.after} रह जाता है`,
+    lucky_streak: (p) => `नियम टूटने के बावजूद लगातार ${p.streak} ट्रेड जीते`,
+    inconsistent_sizing: (p) =>
+      `${p.pct}% ट्रेड का साइज़ रिस्क इंजन के सुझाव से 20% से ज़्यादा अलग था`,
+    overtrading: (p) =>
+      `${p.activeDays} ट्रेडिंग दिनों में से ${p.exceededDays} दिन रोज़ की ट्रेड लिमिट पार हुई`,
+    stop_widening: (p) =>
+      `${p.count} ट्रेड में खोलने के बाद स्टॉप एंट्री से और दूर किया गया`,
+    rule_breaking_streak: (p) =>
+      `लगातार ${p.streak} ट्रेड में प्लान का कोई बड़ा नियम टूटा`,
+    chasing_entries: (p) =>
+      `तय ट्रिगर वाले ${p.pct}% ट्रेड में एंट्री बताए गए ट्रिगर से आगे ली गई`,
+    weak_setup_bias: (p) =>
+      `${p.pct}% ट्रेड का सेटअप क्वालिटी स्कोर 55 से कम रहा`,
   },
 };
 

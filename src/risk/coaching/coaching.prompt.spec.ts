@@ -102,5 +102,9 @@ describe('buildCoachingPrompt', () => {
     expect(buildCoachingPrompt(ctx(approvedGov), 'fr').system).toContain(
       'Répondez en français.',
     );
+    // SCRUM-90: Hindi keeps the English rules and asks for conversational Hindi.
+    const hindi = buildCoachingPrompt(ctx(approvedGov), 'hi').system;
+    expect(hindi).toContain('conversational, everyday Hindi in Devanagari');
+    expect(hindi).not.toContain('Respond in English.');
   });
 });

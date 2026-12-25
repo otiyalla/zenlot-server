@@ -49,6 +49,7 @@ export interface UserUpdateEvent {
   rules?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  profileRevision?: unknown;
   timezone?: unknown;
   togglePipValue?: unknown;
   deletedAt?: unknown;
@@ -216,6 +217,7 @@ export class UserGateway implements OnGatewayInit {
       rules: user.rules,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
+      profileRevision: user.profileRevision,
       timezone: user.timezone,
       togglePipValue: user.togglePipValue,
       deletedAt: user.deletedAt,

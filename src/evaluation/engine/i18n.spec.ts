@@ -16,6 +16,23 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage(null)).toBe('en');
     expect(resolveLanguage(undefined)).toBe('en');
   });
+
+  it('resolves regional tags by their primary subtag, like emails and pushes', () => {
+    expect(resolveLanguage('hi')).toBe('hi');
+    expect(resolveLanguage('hi-IN')).toBe('hi');
+    expect(resolveLanguage('hi_IN')).toBe('hi');
+    expect(resolveLanguage('HI-in')).toBe('hi');
+    expect(resolveLanguage('en-US')).toBe('en');
+    expect(resolveLanguage('fr-CA')).toBe('fr');
+    expect(resolveLanguage('fr_FR')).toBe('fr');
+    expect(resolveLanguage('es-419')).toBe('es');
+    expect(resolveLanguage('es_MX')).toBe('es');
+    // Lookalike three-letter codes and unsupported languages still fall back.
+    expect(resolveLanguage('hin')).toBe('en');
+    expect(resolveLanguage('est')).toBe('en');
+    expect(resolveLanguage('de-DE')).toBe('en');
+    expect(resolveLanguage('')).toBe('en');
+  });
 });
 
 describe('violationMessage', () => {
@@ -102,5 +119,62 @@ describe('patternMetric', () => {
     expect(patternMetric('lucky_streak', { streak: 4 }, 'es')).toContain(
       'consecutivas',
     );
+  });
+});
+
+describe('Hindi (SCRUM-90)', () => {
+  const DEVANAGARI = /[\u0900-\u097F]/;
+
+  it('resolves hi as a supported language', () => {
+    expect(resolveLanguage('hi')).toBe('hi');
+    expect(resolveLanguage('HI')).toBe('hi');
+  });
+
+  it.each([
+    'momentumAlignment',
+    'patternRequired',
+    'priceZoneRequired',
+    'timeConfluenceRequired',
+  ] as const)('has a Hindi message for %s', (rule) => {
+    expect(violationMessage(rule, 'hi')).toMatch(DEVANAGARI);
+  });
+
+  it('interpolates the stop-placement message', () => {
+    const message = stopPlacementViolationMessage(
+      'swing_extreme',
+      'fixed_pips',
+      'hi',
+    );
+    expect(message).toContain('swing_extreme');
+    expect(message).toContain('fixed_pips');
+    expect(message).toMatch(DEVANAGARI);
+  });
+
+  it.each([
+    'early_exit',
+    'revenge_trading',
+    'lucky_streak',
+    'inconsistent_sizing',
+    'overtrading',
+    'stop_widening',
+    'rule_breaking_streak',
+    'chasing_entries',
+    'weak_setup_bias',
+  ])('has a Hindi metric for %s', (type) => {
+    const metric = patternMetric(
+      type,
+      {
+        pct: 42,
+        overall: 80,
+        after: 55,
+        streak: 3,
+        exceededDays: 2,
+        activeDays: 9,
+        count: 4,
+      },
+      'hi',
+    );
+    expect(metric).toMatch(DEVANAGARI);
+    expect(metric).not.toContain('undefined');
   });
 });

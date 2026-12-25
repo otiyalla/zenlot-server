@@ -1,6 +1,7 @@
 import {
   getLocaleForLanguage,
   resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
 } from './language.util';
 import { escapeHtml } from './name.util';
 import { renderVerificationCodeCard } from './verification-code-card';
@@ -25,6 +26,7 @@ const copy = {
     codeExpiry: 'This code expires in',
     codeMinute: 'minute',
     codeMinutes: 'minutes',
+    codeExpiryEnd: '.',
     codePrivacy: 'Keep this code private.',
     codeWarning:
       'Enter it only in Zenlot. If you didn’t request this email change, you can ignore this email.',
@@ -57,6 +59,7 @@ const copy = {
     codeExpiry: 'Ce code expire dans',
     codeMinute: 'minute',
     codeMinutes: 'minutes',
+    codeExpiryEnd: '.',
     codePrivacy: 'Ne partagez pas ce code.',
     codeWarning:
       'Saisissez-le uniquement dans Zenlot. Si vous n’avez pas demandé ce changement d’adresse, ignorez cet e-mail.',
@@ -89,6 +92,7 @@ const copy = {
     codeExpiry: 'Este código caduca en',
     codeMinute: 'minuto',
     codeMinutes: 'minutos',
+    codeExpiryEnd: '.',
     codePrivacy: 'No compartas este código.',
     codeWarning:
       'Introdúcelo solo en Zenlot. Si no solicitaste este cambio de correo, ignora este mensaje.',
@@ -110,7 +114,39 @@ const copy = {
     time: 'Cambio completado (UTC)',
     unavailable: 'No disponible',
   },
-} as const;
+  hi: {
+    codeSubject: 'Zenlot ईमेल बदलने का वेरिफ़िकेशन कोड',
+    codePreheader:
+      'अपना नया ईमेल पता वेरिफ़ाई करने के लिए Zenlot में यह कोड डालें।',
+    codeHeadline: 'अपना नया ईमेल पता वेरिफ़ाई करें',
+    codeIntro:
+      'अपना नया ईमेल पता वेरिफ़ाई करने के लिए नीचे दिया कोड Zenlot में डालें। जब तक आप बदलाव कन्फ़र्म नहीं करते, आपका साइन-इन ईमेल नहीं बदलेगा।',
+    codeLabel: 'वेरिफ़िकेशन कोड',
+    codeExpiry: 'यह कोड',
+    codeMinute: 'मिनट',
+    codeMinutes: 'मिनट',
+    codeExpiryEnd: ' में एक्सपायर हो जाएगा।',
+    codePrivacy: 'यह कोड किसी को न बताएँ।',
+    codeWarning:
+      'इसे सिर्फ़ Zenlot में डालें। अगर आपने ईमेल बदलने को नहीं कहा था, तो इस ईमेल को अनदेखा कर सकते हैं।',
+    noticeSubject: 'आपका Zenlot साइन-इन ईमेल बदल गया',
+    noticeIntro: 'Zenlot में साइन इन करने वाला आपका ईमेल पता अपडेट हो गया है।',
+    preheader:
+      'अपने साइन-इन ईमेल का बदलाव देख लें। अगर यह आपने नहीं किया, तो Zenlot सपोर्ट से संपर्क करें।',
+    eyebrow: 'अकाउंट की सिक्योरिटी',
+    requestDetails: 'रिक्वेस्ट की जानकारी',
+    unexpected: 'यह बदलाव आपने नहीं किया?',
+    contact: 'तुरंत Zenlot सपोर्ट से संपर्क करें:',
+    footer: 'अकाउंट की सिक्योरिटी',
+    at: 'को',
+    previous: 'पुराना ईमेल',
+    next: 'नया ईमेल',
+    ip: 'रिक्वेस्ट का IP पता',
+    location: 'रिक्वेस्ट की अनुमानित जगह',
+    time: 'बदलाव पूरा हुआ (UTC)',
+    unavailable: 'उपलब्ध नहीं',
+  },
+} as const satisfies Record<SupportedEmailLanguage, Record<string, string>>;
 
 export const buildEmailChangeCode = (
   code: string,
@@ -133,7 +169,7 @@ export const buildEmailChangeCode = (
         intro: labels.codeIntro,
         codeLabel: labels.codeLabel,
         expiry: (value) =>
-          `${labels.codeExpiry} <strong>${escapeHtml(String(value))} ${value === 1 ? labels.codeMinute : labels.codeMinutes}</strong>.`,
+          `${labels.codeExpiry} <strong>${escapeHtml(String(value))} ${value === 1 ? labels.codeMinute : labels.codeMinutes}</strong>${labels.codeExpiryEnd}`,
         keepPrivate: labels.codePrivacy,
         warning: labels.codeWarning,
         footer: 'Zenlot · ' + labels.footer,

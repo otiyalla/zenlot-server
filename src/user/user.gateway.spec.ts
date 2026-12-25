@@ -372,6 +372,7 @@ describe('UserGateway', () => {
       deletedAt: new Date('2026-07-01'),
       deleteScheduledFor: new Date('2026-07-31'),
       daysRemaining: 4,
+      profileRevision: 7,
       password: 'password-hash',
       emailVerificationToken: 'verification-secret',
       emailVerificationTokenExpiry: new Date('2026-08-01'),
@@ -390,6 +391,8 @@ describe('UserGateway', () => {
         id: 'user-1',
         email: 'owner@example.com',
         daysRemaining: 4,
+        // Clients order socket updates against PUT responses by it.
+        profileRevision: 7,
       }),
     );
     expect(roomEmits.get('user:user-2')).toHaveBeenCalledWith(

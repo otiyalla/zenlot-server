@@ -1,3 +1,5 @@
+import { resolveSupportedLanguage } from '../../utils/locale.util';
+
 /**
  * Static directional correlation table (spec Section 11.3).
  *
@@ -42,11 +44,15 @@ export const CORRELATION_GROUPS: Record<string, string[]> = {
 
 /** Fixed UI disclaimer surfaced on the correlated-exposure badge (spec Section 11.3). */
 export const CORRELATION_DISCLAIMER = (language: string) => {
-  if (language === 'fr') {
+  const lang = resolveSupportedLanguage(language);
+  if (lang === 'fr') {
     return 'Les corrélations sont des estimations basées sur les conditions de marché typiques et peuvent ne pas tenir pendant les événements de grande ampleur.';
   }
-  if (language === 'es') {
+  if (lang === 'es') {
     return 'Las correlaciones son estimaciones basadas en condiciones típicas del mercado y pueden no mantenerse durante eventos de alto impacto.';
+  }
+  if (lang === 'hi') {
+    return 'कोरिलेशन आम मार्केट हालात पर आधारित अनुमान हैं और बड़ी न्यूज़ के समय सही न भी रहें।';
   }
   return 'Correlations are estimates based on typical market conditions and may not hold during high-impact events.';
 };

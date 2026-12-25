@@ -7,7 +7,10 @@ import {
 } from './notification.types';
 
 /**
- * Notification copy (en + fr + es).
+ * Notification copy (en + fr + es + hi).
+ *
+ * Hindi is conversational, with trading terms as Indian traders say them
+ * (SCRUM-90).
  *
  * Tone guide — this is a trading-psychology product, not a casino. The trader's
  * money and discipline are on the line, so:
@@ -30,9 +33,17 @@ const resolveLocale = (locale?: string): NotificationLocale =>
 
 // Notification body shown in the tray; kept short so it reads well collapsed.
 const COACHING_BODY_MAX = 220;
-// Full coaching carried in the data payload (re-surfaced on tap). Capped to stay
-// well under the ~4KB APNs/FCM push payload limit.
-const COACHING_DATA_MAX = 2500;
+// Full coaching carried in the data payload (re-surfaced on tap). Capped in
+// UTF-8 bytes, not characters, to stay well under the ~4KB APNs/FCM push payload
+// limit: a Devanagari character takes 3 bytes, so 2,500 Hindi characters would
+// overflow it (SCRUM-90). ASCII text keeps its 2,500-character cap.
+const COACHING_DATA_MAX_BYTES = 2500;
+// Budget for the whole serialized title + body + data that Expo turns into the
+// APNs/FCM message. APNs allows 4,096 bytes in total, so about 1KB is left for
+// Expo's own envelope (aps, sound, channel and project ids). JSON escaping of
+// quotes, backslashes and control characters counts against this too, which is
+// why the raw coaching byte cap alone is not enough.
+export const PUSH_CONTENT_MAX_BYTES = 3000;
 
 /**
  * Lightweight markdown/whitespace cleanup for notification surfaces. The coach
@@ -56,6 +67,74 @@ const toPlainText = (input: string): string =>
 const truncate = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 
+const utf8Length = (text: string): number => Buffer.byteLength(text, 'utf8');
+
+/** Like truncate, but the result (with its ellipsis) fits in `maxBytes` of UTF-8. */
+export const truncateUtf8 = (text: string, maxBytes: number): string => {
+  if (utf8Length(text) <= maxBytes) return text;
+  const ellipsis = '…';
+  const budget = maxBytes - utf8Length(ellipsis);
+  let end = 0;
+  let used = 0;
+  // Walk whole code points so a surrogate pair is never split.
+  for (const char of text) {
+    const size = utf8Length(char);
+    if (used + size > budget) break;
+    used += size;
+    end += char.length;
+  }
+  return `${text.slice(0, end).trimEnd()}${ellipsis}`;
+};
+
+/** UTF-8 size of the push fields as they are serialized onto the wire. */
+export const serializedPushBytes = (
+  content: Pick<NotificationContent, 'title' | 'body' | 'data'>,
+): number =>
+  utf8Length(
+    JSON.stringify({
+      title: content.title,
+      body: content.body,
+      data: content.data,
+    }),
+  );
+
+/**
+ * Adds the coaching text to `data` so the serialized title, body and data stay
+ * within PUSH_CONTENT_MAX_BYTES. Identifiers in `data` are never touched; only
+ * the coaching text is shortened, at whole code points, with an ellipsis. If
+ * not even an ellipsis fits, the coaching key is left out and the app falls
+ * back to loading the coaching on tap.
+ */
+const withCoachingWithinBudget = (
+  title: string,
+  body: string,
+  data: Record<string, string>,
+  coaching: string,
+): Record<string, string> => {
+  const withText = (text: string) => ({ ...data, coaching: text });
+  const fits = (text: string) =>
+    serializedPushBytes({ title, body, data: withText(text) }) <=
+    PUSH_CONTENT_MAX_BYTES;
+
+  const capped = truncateUtf8(coaching, COACHING_DATA_MAX_BYTES);
+  if (fits(capped)) return withText(capped);
+
+  const chars = Array.from(coaching);
+  const cut = (n: number) => `${chars.slice(0, n).join('').trimEnd()}…`;
+  if (!fits(cut(0))) return data;
+
+  // Largest prefix that fits; the raw cap above already failed, so search
+  // below it.
+  let low = 0;
+  let high = Array.from(capped).length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(cut(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return withText(cut(low));
+};
+
 /** Formats a signed money amount, e.g. +$123.45 / -€80.00. */
 export const formatSignedAmount = (
   amount: number,
@@ -64,7 +143,14 @@ export const formatSignedAmount = (
 ): string => {
   const code = (currency || 'USD').toUpperCase();
   const intlLocale =
-    locale === 'fr' ? 'fr-FR' : locale === 'es' ? 'es-ES' : 'en-US';
+    locale === 'fr'
+      ? 'fr-FR'
+      : locale === 'es'
+        ? 'es-ES'
+        : locale === 'hi'
+          ? // Indian lakh/crore grouping with Western digits, as the app shows it.
+            'hi-IN-u-nu-latn'
+          : 'en-US';
   try {
     const formatted = new Intl.NumberFormat(intlLocale, {
       style: 'currency',
@@ -117,6 +203,12 @@ export function buildTradeClosedContent(
       profitBody: `Cerrada en ganancia ${amount}. Registrado en tu diario — anota qué funcionó.`,
       lossBody: `Cerrada en tu stop ${amount}. Tu plan limitó la pérdida — eso es el sistema funcionando.`,
     },
+    hi: {
+      profitTitle: `${symbol} आपके टारगेट तक पहुँचा`,
+      lossTitle: `${symbol} आपके स्टॉप तक पहुँचा`,
+      profitBody: `प्रॉफ़िट में बंद ${amount}। आपके जर्नल में दर्ज हो गया — लिख लें कि क्या काम आया।`,
+      lossBody: `आपके स्टॉप पर बंद ${amount}। आपके प्लान ने नुकसान सीमित रखा — यही सिस्टम का काम है।`,
+    },
   }[locale];
 
   return {
@@ -165,15 +257,22 @@ export function buildCoachingReadyContent(
         ? `Algunas reflexiones sobre tu operación de ${sym} te esperan. Échales un vistazo cuando tengas un momento.`
         : 'Algunas reflexiones sobre tu última operación te esperan. Échales un vistazo cuando tengas un momento.',
     },
+    hi: {
+      title: 'आपकी कोचिंग तैयार है',
+      fallback: sym
+        ? `आपके ${sym} ट्रेड पर कुछ बातें आपका इंतज़ार कर रही हैं। समय मिले तो एक नज़र डालें।`
+        : 'आपके पिछले ट्रेड पर कुछ बातें आपका इंतज़ार कर रही हैं। समय मिले तो एक नज़र डालें।',
+    },
   }[locale];
 
+  const body = plain ? truncate(plain, COACHING_BODY_MAX) : copy.fallback;
   return {
     category: NotificationCategory.CoachingReady,
     urgency: 'gentle',
     title: copy.title,
-    body: plain ? truncate(plain, COACHING_BODY_MAX) : copy.fallback,
+    body,
     data: plain
-      ? { ...data, coaching: truncate(plain, COACHING_DATA_MAX) }
+      ? withCoachingWithinBudget(copy.title, body, data, plain)
       : data,
   };
 }
@@ -191,6 +290,7 @@ export function buildDrawdownAlertContent(
     en: { daily: 'daily', weekly: 'weekly', monthly: 'monthly' },
     fr: { daily: 'journalière', weekly: 'hebdomadaire', monthly: 'mensuelle' },
     es: { daily: 'diario', weekly: 'semanal', monthly: 'mensual' },
+    hi: { daily: 'डेली', weekly: 'वीकली', monthly: 'मंथली' },
   }[locale][period];
 
   const copy = {
@@ -205,6 +305,10 @@ export function buildDrawdownAlertContent(
     es: {
       title: `Se alcanzó tu límite de riesgo ${periodWord}`,
       body: `Tu límite automático hizo su trabajo y marcó el drawdown ${periodWord}. Considera hacer una pausa y revisar tu plan antes de la próxima operación.`,
+    },
+    hi: {
+      title: `आपकी ${periodWord} रिस्क लिमिट पूरी हो गई`,
+      body: `आपके सर्किट ब्रेकर ने अपना काम किया और ${periodWord} ड्रॉडाउन पर ध्यान दिलाया। अगले ट्रेड से पहले थोड़ा रुककर अपना प्लान देख लें।`,
     },
   }[locale];
 
@@ -244,6 +348,12 @@ export function buildGovernanceAlertContent(
         ? `Tu operación de ${sym} fue en contra de una regla que estableciste. Quedó registrada para que puedas reflexionar sobre ella más tarde — sin juicios.`
         : `Tu última operación fue en contra de una regla que estableciste. Quedó registrada para que puedas reflexionar sobre ella más tarde — sin juicios.`,
     },
+    hi: {
+      title: 'एक ट्रेड ने आपका एक नियम तोड़ा',
+      body: sym
+        ? `आपका ${sym} ट्रेड आपके बनाए एक नियम के ख़िलाफ़ गया। यह दर्ज है ताकि आप बाद में इस पर सोच सकें — कोई जजमेंट नहीं।`
+        : `आपका पिछला ट्रेड आपके बनाए एक नियम के ख़िलाफ़ गया। यह दर्ज है ताकि आप बाद में इस पर सोच सकें — कोई जजमेंट नहीं।`,
+    },
   }[locale];
 
   return {
@@ -273,6 +383,10 @@ export function buildJournalReminderContent(
     es: {
       title: 'Un momento para tu diario',
       body: 'Dos minutos de reflexión se acumulan. ¿Cómo se sintió tu trading hoy?',
+    },
+    hi: {
+      title: 'अपने जर्नल के लिए एक पल',
+      body: 'दो मिनट सोचने से बड़ा फ़र्क पड़ता है। आज आपकी ट्रेडिंग कैसी रही?',
     },
   }[locale];
 
@@ -341,6 +455,17 @@ const PATTERN_LABEL: Record<
     chasing_entries: 'perseguir entradas',
     weak_setup_bias: 'una tendencia hacia configuraciones débiles',
   },
+  hi: {
+    early_exit: 'जीतते ट्रेड से जल्दी निकलना',
+    stop_widening: 'स्टॉप दूर करना',
+    revenge_trading: 'लॉस के बाद रिवेंज ट्रेडिंग',
+    overtrading: 'ओवरट्रेडिंग',
+    rule_breaking_streak: 'लगातार नियम तोड़ने वाले ट्रेड',
+    inconsistent_sizing: 'पोज़िशन साइज़ में एकरूपता की कमी',
+    lucky_streak: 'नियम तोड़कर भी जीतना',
+    chasing_entries: 'एंट्री के पीछे भागना',
+    weak_setup_bias: 'कमज़ोर सेटअप की तरफ़ झुकाव',
+  },
 };
 
 /**
@@ -383,6 +508,14 @@ export function buildBehavioralReportContent(
         : '',
       generic:
         'Se detectó un nuevo patrón conductual. Unos minutos de reflexión ahora pueden cambiar la próxima semana.',
+    },
+    hi: {
+      title: 'आपका हफ़्ते का ट्रेडिंग रिव्यू तैयार है',
+      labelled: label
+        ? `हमें ${label} से जुड़ा एक पैटर्न दिखा। अभी कुछ मिनट सोचने से अगला हफ़्ता बदल सकता है।`
+        : '',
+      generic:
+        'एक नया बिहेवियरल पैटर्न मिला है। अभी कुछ मिनट सोचने से अगला हफ़्ता बदल सकता है।',
     },
   }[locale];
 

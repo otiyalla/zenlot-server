@@ -185,6 +185,7 @@ describe('UserService', () => {
       data: {
         timezone: 'America/Toronto',
         updatedAt: expect.any(Date),
+        profileRevision: { increment: 1 },
       },
     });
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
@@ -241,6 +242,7 @@ describe('UserService', () => {
       data: {
         timezone: 'UTC',
         updatedAt: expect.any(Date),
+        profileRevision: { increment: 1 },
       },
     });
     expect(prisma.notificationPreference.updateMany).not.toHaveBeenCalled();
@@ -355,6 +357,7 @@ describe('UserService', () => {
       data: {
         timezone: 'UTC',
         updatedAt: expect.any(Date),
+        profileRevision: { increment: 1 },
       },
     });
     expect(prisma.user.update).toHaveBeenNthCalledWith(2, {
@@ -362,6 +365,7 @@ describe('UserService', () => {
       data: {
         timezone: 'UTC',
         updatedAt: expect.any(Date),
+        profileRevision: { increment: 1 },
       },
     });
     expect(prisma.notificationPreference.findUnique).toHaveBeenCalledTimes(1);
@@ -822,7 +826,11 @@ describe('UserService', () => {
 
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { fname: 'Updated', updatedAt: expect.any(Date) },
+        data: {
+          fname: 'Updated',
+          updatedAt: expect.any(Date),
+          profileRevision: { increment: 1 },
+        },
       }),
     );
     expect(prisma.user.findFirst).not.toHaveBeenCalled();
