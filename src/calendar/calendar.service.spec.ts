@@ -1,0 +1,141 @@
+import { BadRequestException } from '@nestjs/common';
+import {
+  CalendarService,
+  MAX_EVENTS_WINDOW_DAYS,
+  normalizeEvents,
+} from './calendar.service';
+import {
+  EconomicCalendarSource,
+  EmptyEconomicCalendarSource,
+} from './economic-calendar.source';
+import { EconomicEvent } from './economic-event.interface';
+
+function event(overrides: Partial<EconomicEvent> = {}): EconomicEvent {
+  return {
+    id: 'bls-empsit-2026-12-04',
+    title: 'Employment Situation (NFP)',
+    country: 'US',
+    currency: 'USD',
+    impact: 'high',
+    scheduledAt: '2026-12-04T13:30:00.000Z',
+    allDay: false,
+    source: 'bls',
+    ...overrides,
+  };
+}
+
+function sourceWith(
+  events: EconomicEvent[],
+  attribution = ['Source: U.S. Bureau of Labor Statistics'],
+): EconomicCalendarSource & { listEvents: jest.Mock } {
+  return {
+    listEvents: jest.fn().mockResolvedValue(events),
+    attribution: () => attribution,
+  };
+}
+
+const FROM = '2026-12-01T05:00:00.000Z';
+const TO = '2027-01-01T05:00:00.000Z';
+
+describe('CalendarService', () => {
+  it('returns no events and no credit from the default empty source', async () => {
+    const service = new CalendarService(new EmptyEconomicCalendarSource());
+
+    await expect(service.listEvents(FROM, TO)).resolves.toEqual({
+      from: FROM,
+      to: TO,
+      events: [],
+      attribution: [],
+    });
+  });
+
+  it('passes the window to the source and returns its events with credit', async () => {
+    const source = sourceWith([event()]);
+    const service = new CalendarService(source);
+
+    const result = await service.listEvents(FROM, TO);
+
+    expect(source.listEvents).toHaveBeenCalledWith(
+      new Date(FROM),
+      new Date(TO),
+    );
+    expect(result.events).toEqual([event()]);
+    expect(result.attribution).toEqual([
+      'Source: U.S. Bureau of Labor Statistics',
+    ]);
+  });
+
+  it('rejects a window that ends before it starts', async () => {
+    const service = new CalendarService(sourceWith([]));
+    await expect(service.listEvents(TO, FROM)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(service.listEvents(FROM, FROM)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it(`rejects a window longer than ${MAX_EVENTS_WINDOW_DAYS} days`, async () => {
+    const service = new CalendarService(sourceWith([]));
+    await expect(
+      service.listEvents(
+        '2026-01-01T00:00:00.000Z',
+        '2026-03-01T00:00:00.000Z',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects dates that do not parse', async () => {
+    const service = new CalendarService(sourceWith([]));
+    await expect(service.listEvents('nope', TO)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+});
+
+describe('normalizeEvents', () => {
+  const from = new Date(FROM);
+  const to = new Date(TO);
+
+  it('keeps the start of the window and drops its end', () => {
+    const atStart = event({ id: 'a', scheduledAt: FROM });
+    const atEnd = event({ id: 'b', scheduledAt: TO });
+    expect(normalizeEvents([atStart, atEnd], from, to)).toEqual([atStart]);
+  });
+
+  it('drops repeated ids, bad dates and rows without an id', () => {
+    const result = normalizeEvents(
+      [
+        event({ id: 'a' }),
+        event({ id: 'a', title: 'Duplicate' }),
+        event({ id: 'c', scheduledAt: 'not a date' }),
+        event({ id: '' }),
+      ],
+      from,
+      to,
+    );
+    expect(result.map((e) => e.id)).toEqual(['a']);
+  });
+
+  it('orders by time, then title, and writes times as UTC ISO strings', () => {
+    const result = normalizeEvents(
+      [
+        event({
+          id: 'late',
+          scheduledAt: '2026-12-10T19:00:00Z',
+          title: 'FOMC',
+        }),
+        event({ id: 'b', scheduledAt: '2026-12-10T13:30:00Z', title: 'PPI' }),
+        event({
+          id: 'a',
+          scheduledAt: '2026-12-10T08:30:00-05:00',
+          title: 'CPI',
+        }),
+      ],
+      from,
+      to,
+    );
+    expect(result.map((e) => e.id)).toEqual(['a', 'b', 'late']);
+    expect(result[0].scheduledAt).toBe('2026-12-10T13:30:00.000Z');
+  });
+});
