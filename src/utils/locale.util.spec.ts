@@ -5,6 +5,7 @@ describe('resolveSupportedLanguage', () => {
     ['en', 'en'],
     ['fr', 'fr'],
     ['es', 'es'],
+    ['hi', 'hi'],
   ])('resolves the bare tag %s', (input, expected) => {
     expect(resolveSupportedLanguage(input)).toBe(expected);
   });
@@ -16,6 +17,7 @@ describe('resolveSupportedLanguage', () => {
     ['fr-CA', 'fr'],
     ['fr_FR', 'fr'],
     ['EN-GB', 'en'],
+    ['hi-IN', 'hi'],
   ])(
     'resolves the regional tag %s to its primary subtag',
     (input, expected) => {

@@ -8,6 +8,7 @@ import { EmailAttachment } from '../interfaces/email-transport.interface';
 import {
   getLocaleForLanguage,
   resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
 } from './language.util';
 import { toHtmlName } from './name.util';
 
@@ -115,7 +116,29 @@ export const buildAccountDeletionNoticeTemplate = ({
         `Tu cuenta de Zenlot está programada para eliminarse el ${deletionDateDisplay}. Inicia sesión antes de esa fecha para cancelar.`,
       gracePeriodLabel: (days: number) => `${days} día${days === 1 ? '' : 's'}`,
     },
-  };
+    hi: {
+      subject: 'ज़रूरी: अकाउंट डिलीट होने की सूचना',
+      headline: 'अकाउंट डिलीट होना तय है',
+      dateLabel: 'डिलीट होने की तारीख',
+      unexpected: 'डिलीट करने को नहीं कहा था?',
+      greeting: 'नमस्ते',
+      scheduledMessage: 'आपका Zenlot अकाउंट डिलीट होना तय है।',
+      gracePeriodIntro: 'उस तारीख से पहले आप ये कर सकते हैं:',
+      restoreBullet:
+        'साइन इन करके अपना अकाउंट वापस पाएँ और डिलीट करना रद्द करें।',
+      exportBullet: 'अपना ट्रेडिंग डेटा एक्सपोर्ट करें।',
+      supportBullet: 'मदद के लिए Zenlot सपोर्ट से संपर्क करें।',
+      permanentDeletionMessage: (daysLabel: string) =>
+        `<strong>${daysLabel}</strong> के बाद आपका अकाउंट और उससे जुड़ा सारा डेटा <strong>हमेशा के लिए डिलीट</strong> हो जाएगा और वापस नहीं आ पाएगा।`,
+      calendarMessage: 'याद रखने के लिए एक कैलेंडर इवेंट साथ में जोड़ा गया है।',
+      securityNotice: 'इसे रद्द करने के लिए तुरंत Zenlot में साइन इन करें।',
+      footerTeam: 'Zenlot सपोर्ट टीम',
+      icsSummary: 'Zenlot अकाउंट डिलीट होना',
+      icsDescription: (deletionDateDisplay: string) =>
+        `आपका Zenlot अकाउंट ${deletionDateDisplay} को डिलीट होना तय है। रद्द करने के लिए उससे पहले साइन इन करें।`,
+      gracePeriodLabel: (days: number) => `${days} दिन`,
+    },
+  } satisfies Record<SupportedEmailLanguage, Record<string, unknown>>;
 
   const copy = copyByLanguage[supportedLanguage];
 

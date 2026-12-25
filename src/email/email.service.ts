@@ -18,7 +18,10 @@ import {
   buildEmailChangedNotice,
   EmailChangeDetails,
 } from './templates/email-change.template';
-import { resolveSupportedEmailLanguage } from './templates/language.util';
+import {
+  resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
+} from './templates/language.util';
 import { escapeHtml, toHtmlName } from './templates/name.util';
 import { buildCurrentEmailVerificationCode } from './templates/current-email-verification.template';
 
@@ -62,7 +65,20 @@ const SIGNUP_VERIFICATION_COPY = {
     ignore:
       'Si no te registraste en Zenlot, ignora este correo. No tienes que hacer nada.',
   },
-} as const;
+  hi: {
+    subject: 'अपना Zenlot ईमेल पता वेरिफ़ाई करें',
+    heading: 'अपना ईमेल वेरिफ़ाई करें',
+    greeting: 'नमस्ते',
+    intro:
+      'Zenlot में आपका स्वागत है! रजिस्ट्रेशन पूरा करने के लिए कृपया अपना ईमेल पता वेरिफ़ाई करें।',
+    label: 'आपका वेरिफ़िकेशन कोड:',
+    or: 'या',
+    button: 'मेरा ईमेल वेरिफ़ाई करें',
+    expiry: 'यह कोड और लिंक <strong>24 घंटे</strong> में एक्सपायर हो जाएंगे।',
+    ignore:
+      'अगर आपने Zenlot के लिए साइन अप नहीं किया था, तो इस ईमेल को अनदेखा करें — कुछ करने की ज़रूरत नहीं है।',
+  },
+} as const satisfies Record<SupportedEmailLanguage, Record<string, string>>;
 
 const DEFAULT_WELCOME_HERO_URL =
   'https://pub-61217234bef24505baffb476955a8686.r2.dev/zenlot_welcome_hero_v2.gif';

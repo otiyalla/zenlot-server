@@ -9,7 +9,7 @@
  * would both be false positives under a naive startsWith check.
  */
 
-export type SupportedLanguage = 'en' | 'fr' | 'es';
+export type SupportedLanguage = 'en' | 'fr' | 'es' | 'hi';
 
 export const resolveSupportedLanguage = (
   input: string | null | undefined,
@@ -19,7 +19,11 @@ export const resolveSupportedLanguage = (
     .toLowerCase()
     .split(/[-_]/u)[0];
 
-  if (primarySubtag === 'fr' || primarySubtag === 'es') {
+  if (
+    primarySubtag === 'fr' ||
+    primarySubtag === 'es' ||
+    primarySubtag === 'hi'
+  ) {
     return primarySubtag;
   }
   return 'en';

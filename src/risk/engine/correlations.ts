@@ -48,6 +48,9 @@ export const CORRELATION_DISCLAIMER = (language: string) => {
   if (language === 'es') {
     return 'Las correlaciones son estimaciones basadas en condiciones típicas del mercado y pueden no mantenerse durante eventos de alto impacto.';
   }
+  if (language === 'hi') {
+    return 'कोरिलेशन आम मार्केट हालात पर आधारित अनुमान हैं और बड़ी न्यूज़ के समय सही न भी रहें।';
+  }
   return 'Correlations are estimates based on typical market conditions and may not hold during high-impact events.';
 };
 

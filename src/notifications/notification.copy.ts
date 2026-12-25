@@ -7,7 +7,10 @@ import {
 } from './notification.types';
 
 /**
- * Notification copy (en + fr + es).
+ * Notification copy (en + fr + es + hi).
+ *
+ * Hindi is conversational, with trading terms as Indian traders say them
+ * (SCRUM-90).
  *
  * Tone guide — this is a trading-psychology product, not a casino. The trader's
  * money and discipline are on the line, so:
@@ -64,7 +67,14 @@ export const formatSignedAmount = (
 ): string => {
   const code = (currency || 'USD').toUpperCase();
   const intlLocale =
-    locale === 'fr' ? 'fr-FR' : locale === 'es' ? 'es-ES' : 'en-US';
+    locale === 'fr'
+      ? 'fr-FR'
+      : locale === 'es'
+        ? 'es-ES'
+        : locale === 'hi'
+          ? // Indian lakh/crore grouping with Western digits, as the app shows it.
+            'hi-IN-u-nu-latn'
+          : 'en-US';
   try {
     const formatted = new Intl.NumberFormat(intlLocale, {
       style: 'currency',
@@ -117,6 +127,12 @@ export function buildTradeClosedContent(
       profitBody: `Cerrada en ganancia ${amount}. Registrado en tu diario — anota qué funcionó.`,
       lossBody: `Cerrada en tu stop ${amount}. Tu plan limitó la pérdida — eso es el sistema funcionando.`,
     },
+    hi: {
+      profitTitle: `${symbol} आपके टारगेट तक पहुँचा`,
+      lossTitle: `${symbol} आपके स्टॉप तक पहुँचा`,
+      profitBody: `प्रॉफ़िट में बंद ${amount}। आपके जर्नल में दर्ज हो गया — लिख लें कि क्या काम आया।`,
+      lossBody: `आपके स्टॉप पर बंद ${amount}। आपके प्लान ने नुकसान सीमित रखा — यही सिस्टम का काम है।`,
+    },
   }[locale];
 
   return {
@@ -165,6 +181,12 @@ export function buildCoachingReadyContent(
         ? `Algunas reflexiones sobre tu operación de ${sym} te esperan. Échales un vistazo cuando tengas un momento.`
         : 'Algunas reflexiones sobre tu última operación te esperan. Échales un vistazo cuando tengas un momento.',
     },
+    hi: {
+      title: 'आपकी कोचिंग तैयार है',
+      fallback: sym
+        ? `आपके ${sym} ट्रेड पर कुछ बातें आपका इंतज़ार कर रही हैं। समय मिले तो एक नज़र डालें।`
+        : 'आपके पिछले ट्रेड पर कुछ बातें आपका इंतज़ार कर रही हैं। समय मिले तो एक नज़र डालें।',
+    },
   }[locale];
 
   return {
@@ -191,6 +213,7 @@ export function buildDrawdownAlertContent(
     en: { daily: 'daily', weekly: 'weekly', monthly: 'monthly' },
     fr: { daily: 'journalière', weekly: 'hebdomadaire', monthly: 'mensuelle' },
     es: { daily: 'diario', weekly: 'semanal', monthly: 'mensual' },
+    hi: { daily: 'डेली', weekly: 'वीकली', monthly: 'मंथली' },
   }[locale][period];
 
   const copy = {
@@ -205,6 +228,10 @@ export function buildDrawdownAlertContent(
     es: {
       title: `Se alcanzó tu límite de riesgo ${periodWord}`,
       body: `Tu límite automático hizo su trabajo y marcó el drawdown ${periodWord}. Considera hacer una pausa y revisar tu plan antes de la próxima operación.`,
+    },
+    hi: {
+      title: `आपकी ${periodWord} रिस्क लिमिट पूरी हो गई`,
+      body: `आपके सर्किट ब्रेकर ने अपना काम किया और ${periodWord} ड्रॉडाउन पर ध्यान दिलाया। अगले ट्रेड से पहले थोड़ा रुककर अपना प्लान देख लें।`,
     },
   }[locale];
 
@@ -244,6 +271,12 @@ export function buildGovernanceAlertContent(
         ? `Tu operación de ${sym} fue en contra de una regla que estableciste. Quedó registrada para que puedas reflexionar sobre ella más tarde — sin juicios.`
         : `Tu última operación fue en contra de una regla que estableciste. Quedó registrada para que puedas reflexionar sobre ella más tarde — sin juicios.`,
     },
+    hi: {
+      title: 'एक ट्रेड ने आपका एक नियम तोड़ा',
+      body: sym
+        ? `आपका ${sym} ट्रेड आपके बनाए एक नियम के ख़िलाफ़ गया। यह दर्ज है ताकि आप बाद में इस पर सोच सकें — कोई जजमेंट नहीं।`
+        : `आपका पिछला ट्रेड आपके बनाए एक नियम के ख़िलाफ़ गया। यह दर्ज है ताकि आप बाद में इस पर सोच सकें — कोई जजमेंट नहीं।`,
+    },
   }[locale];
 
   return {
@@ -273,6 +306,10 @@ export function buildJournalReminderContent(
     es: {
       title: 'Un momento para tu diario',
       body: 'Dos minutos de reflexión se acumulan. ¿Cómo se sintió tu trading hoy?',
+    },
+    hi: {
+      title: 'अपने जर्नल के लिए एक पल',
+      body: 'दो मिनट सोचने से बड़ा फ़र्क पड़ता है। आज आपकी ट्रेडिंग कैसी रही?',
     },
   }[locale];
 
@@ -341,6 +378,17 @@ const PATTERN_LABEL: Record<
     chasing_entries: 'perseguir entradas',
     weak_setup_bias: 'una tendencia hacia configuraciones débiles',
   },
+  hi: {
+    early_exit: 'जीतते ट्रेड से जल्दी निकलना',
+    stop_widening: 'स्टॉप दूर करना',
+    revenge_trading: 'लॉस के बाद रिवेंज ट्रेडिंग',
+    overtrading: 'ओवरट्रेडिंग',
+    rule_breaking_streak: 'लगातार नियम तोड़ने वाले ट्रेड',
+    inconsistent_sizing: 'पोज़िशन साइज़ में एकरूपता की कमी',
+    lucky_streak: 'नियम तोड़कर भी जीतना',
+    chasing_entries: 'एंट्री के पीछे भागना',
+    weak_setup_bias: 'कमज़ोर सेटअप की तरफ़ झुकाव',
+  },
 };
 
 /**
@@ -383,6 +431,14 @@ export function buildBehavioralReportContent(
         : '',
       generic:
         'Se detectó un nuevo patrón conductual. Unos minutos de reflexión ahora pueden cambiar la próxima semana.',
+    },
+    hi: {
+      title: 'आपका हफ़्ते का ट्रेडिंग रिव्यू तैयार है',
+      labelled: label
+        ? `हमें ${label} से जुड़ा एक पैटर्न दिखा। अभी कुछ मिनट सोचने से अगला हफ़्ता बदल सकता है।`
+        : '',
+      generic:
+        'एक नया बिहेवियरल पैटर्न मिला है। अभी कुछ मिनट सोचने से अगला हफ़्ता बदल सकता है।',
     },
   }[locale];
 

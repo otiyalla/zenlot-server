@@ -18,7 +18,8 @@ const supportLabel = {
   en: 'Need help? Contact Zenlot support:',
   fr: 'Besoin d’aide ? Contactez l’assistance Zenlot :',
   es: '¿Necesitas ayuda? Contacta con el soporte de Zenlot:',
-} as const;
+  hi: 'मदद चाहिए? Zenlot सपोर्ट से संपर्क करें:',
+} as const satisfies Record<SupportedEmailLanguage, string>;
 
 export const renderVerificationCodeCard = (
   locale: SupportedEmailLanguage,

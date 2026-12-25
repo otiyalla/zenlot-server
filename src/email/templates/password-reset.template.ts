@@ -4,7 +4,10 @@ import {
   emailParagraph,
   renderCustomerEmail,
 } from './customer-email-card';
-import { resolveSupportedEmailLanguage } from './language.util';
+import {
+  resolveSupportedEmailLanguage,
+  type SupportedEmailLanguage,
+} from './language.util';
 import { escapeHtml, toHtmlName } from './name.util';
 
 type BuildPasswordResetTemplateParams = {
@@ -76,7 +79,21 @@ export const buildPasswordResetTemplate = ({
         'Si no solicitaste esto, puedes ignorar este correo: tu contraseña no cambia. Si sigues recibiendo estos correos, contáctanos en',
       unexpected: '¿No solicitaste el restablecimiento?',
     },
-  };
+    hi: {
+      subject: 'अपना Zenlot पासवर्ड रीसेट करें',
+      headline: 'अपना पासवर्ड रीसेट करें',
+      greeting: 'नमस्ते',
+      resetMessage:
+        'हमें आपका Zenlot पासवर्ड रीसेट करने की रिक्वेस्ट मिली है। नया पासवर्ड चुनने के लिए यह लिंक उस डिवाइस पर खोलें जिस पर Zenlot इंस्टॉल है।',
+      button: 'नया पासवर्ड सेट करें',
+      expiry: `यह लिंक ${expiresInMinutes} मिनट में एक्सपायर हो जाएगा और सिर्फ़ एक बार इस्तेमाल हो सकता है।`,
+      fallback:
+        'अगर बटन न खुले, तो रीसेट लिंक कॉपी करके अपने ब्राउज़र में पेस्ट करें।',
+      warning:
+        'आप इस ईमेल को अनदेखा कर सकते हैं। आपका पासवर्ड वही रहेगा। अगर ऐसे ईमेल आते रहें, तो संपर्क करें:',
+      unexpected: 'रीसेट नहीं माँगा था?',
+    },
+  } satisfies Record<SupportedEmailLanguage, Record<string, string>>;
 
   const copy = copyByLanguage[supportedLanguage];
   const safeName = toHtmlName(fname);
