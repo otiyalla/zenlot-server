@@ -285,9 +285,44 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
       editorState: PLAIN_NOTE,
     });
 
-    expect(prisma.journal.update).toHaveBeenCalled();
-    expect(prisma.journal.updateMany).not.toHaveBeenCalled();
     expect(rows[0].plainText).toBe('No tables here');
+    // No version or revision needed, but the write only lands on the note as read.
+    expect(prisma.journal.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks an older app’s save when a table is added between its read and write', async () => {
+    rows[0].editorState = PLAIN_NOTE;
+    // Another device adds the first table right after the older app's read.
+    const read = prisma.journal.findFirst.getMockImplementation()!;
+    prisma.journal.findFirst.mockImplementationOnce(async (args) => {
+      const snapshot = await read(args);
+      rows[0].editorState = TABLE_NOTE;
+      rows[0].updatedAt = new Date(REVISION.getTime() + 5);
+      return snapshot;
+    });
+
+    await expectCode(
+      service.updateByUser('journal-1', OWNER, {
+        plainText: 'Old app text',
+        editorState: PLAIN_NOTE,
+      }),
+      JOURNAL_SAVE_ERROR_CODES.tablesUnsupportedVersion,
+    );
+    expect(rows[0].editorState).toBe(TABLE_NOTE);
+  });
+
+  it('gives up with a conflict if the note keeps changing under a save', async () => {
+    rows[0].editorState = PLAIN_NOTE;
+    prisma.journal.updateMany.mockResolvedValue({ count: 0 });
+
+    await expectCode(
+      service.updateByUser('journal-1', OWNER, {
+        plainText: 'Busy note',
+        editorState: PLAIN_NOTE,
+      }),
+      JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+    );
+    expect(prisma.journal.updateMany).toHaveBeenCalledTimes(3);
   });
 
   it('lets an older app pin or archive a table note', async () => {

@@ -172,7 +172,7 @@ describe('JournalService', () => {
 
       expect(prisma.journal.findFirst).toHaveBeenCalledWith({
         where: { id: 'journal-1', userId: owner },
-        select: { tradeId: true, editorState: true },
+        select: { tradeId: true, editorState: true, updatedAt: true },
       });
       expect(prisma.journal.update).toHaveBeenCalledWith({
         where: { id: 'journal-1', userId: owner, tradeId: null },
@@ -185,7 +185,13 @@ describe('JournalService', () => {
     it.each([undefined, '', 'Linked review'])(
       'updates the linked journal without writing the trade (title: %s)',
       async (title) => {
-        prisma.journal.findFirst.mockResolvedValueOnce({ tradeId: 'trade-1' });
+        const readAt = new Date('2026-12-20T10:00:00.000Z');
+        prisma.journal.findFirst.mockResolvedValueOnce({
+          tradeId: 'trade-1',
+          editorState: null,
+          updatedAt: readAt,
+        });
+        prisma.journal.updateMany.mockResolvedValueOnce({ count: 1 });
 
         await service.updateByUser('journal-1', owner, {
           tradeId: 'trade-1',
@@ -195,16 +201,22 @@ describe('JournalService', () => {
           tags: ['review'],
         });
 
-        expect(prisma.journal.update).toHaveBeenCalledWith({
-          where: { id: 'journal-1', userId: owner, tradeId: 'trade-1' },
+        // Content writes only land on the note as it was read (SCRUM-85).
+        expect(prisma.journal.updateMany).toHaveBeenCalledWith({
+          where: {
+            id: 'journal-1',
+            userId: owner,
+            tradeId: 'trade-1',
+            updatedAt: readAt,
+          },
           data: {
             ...(title === undefined ? {} : { title }),
             plainText: 'Changed note',
             editorState: '{}',
             tags: ['review'],
           },
-          include: SAFE_AUTHOR_INCLUDE,
         });
+        expect(prisma.journal.update).not.toHaveBeenCalled();
         expect(prisma.trade.findFirst).not.toHaveBeenCalled();
         expect(prisma.trade.update).not.toHaveBeenCalled();
       },

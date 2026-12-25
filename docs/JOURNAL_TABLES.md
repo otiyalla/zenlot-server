@@ -24,8 +24,12 @@ Incoming tables must also stay in standalone journals (not trade-linked journals
 legacy trade notes, `JOURNAL_TABLES_STANDALONE_ONLY`), within 10 columns and 50 rows,
 and never nest (`JOURNAL_TABLE_LIMIT`, with `limit: rows | columns | nested`).
 
-Pin and archive updates do not touch content and keep working from any build. Notes
-without tables keep the previous save path (no revision check).
+Pin and archive updates do not touch content and keep working from any build. A
+content save on a note without tables needs no version or revision, but it is written
+only if the note is unchanged since the server read it (`updatedAt` match); otherwise the
+server reads it again and re-applies the rules, so a table added meanwhile by another
+device can't be overwritten. After three such retries it answers 409
+`JOURNAL_REVISION_CONFLICT`.
 
 ## Rollout
 

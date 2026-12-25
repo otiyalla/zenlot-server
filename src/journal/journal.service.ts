@@ -85,6 +85,10 @@ function assertAppKeepsTables(appVersion: string | undefined) {
   }
 }
 
+/** How many times a content save re-reads a note that changed under it. */
+const MAX_CONTENT_WRITE_ATTEMPTS = 3;
+const STALE_READ = Symbol('stale-read');
+
 function parseRevision(value: string | undefined): Date | null {
   if (!value) return null;
   const date = new Date(value);
@@ -325,58 +329,26 @@ export class JournalService {
     try {
       // Resolve the URL identity first. tradeId identifies a relationship,
       // not the record to mutate or a replacement relationship to write.
-      const journal = await this.prisma.journal.findFirst({
-        where: { id, userId },
-        select: { tradeId: true, editorState: true },
-      });
-      if (journal) {
-        if (dto.tradeId !== undefined && dto.tradeId !== journal.tradeId) {
-          throw new BadRequestException('Trade does not match the journal');
-        }
-        const data: Prisma.journalUpdateManyMutationInput = {};
-        if (dto.symbol !== undefined) data.symbol = dto.symbol;
-        if (dto.title !== undefined) data.title = dto.title;
-        if (dto.tags !== undefined) data.tags = dto.tags;
-        if (dto.plainText !== undefined) data.plainText = dto.plainText;
-        if (dto.editorState !== undefined) data.editorState = dto.editorState;
-        if (dto.isPinned !== undefined) data.isPinned = dto.isPinned;
-        if (dto.isArchived !== undefined) data.isArchived = dto.isArchived;
-
-        // SCRUM-85: a content save on a note that has, or gains, a table must
-        // come from an app that keeps tables and name the revision it edited.
-        // The check is on the stored note as well as the incoming one: an
-        // older app can damage one table and leave others in place, or drop
-        // them all. Pin and archive leave the note's content alone.
-        const incomingTables =
-          dto.editorState !== undefined && hasJournalTable(dto.editorState);
-        if (incomingTables) {
-          assertIncomingTablesAllowed(
-            dto.editorState!,
-            dto.appVersion,
-            Boolean(journal.tradeId),
-          );
-        }
-        const writesContent =
-          dto.editorState !== undefined || dto.plainText !== undefined;
-        if (
-          writesContent &&
-          (incomingTables || hasJournalTable(journal.editorState))
-        ) {
-          assertAppKeepsTables(dto.appVersion);
-          return await this.updateAtRevision(
-            id,
-            userId,
-            journal.tradeId,
-            dto.baseUpdatedAt,
-            data,
-          );
-        }
-
-        return await this.prisma.journal.update({
-          where: { id, userId, tradeId: journal.tradeId },
-          data,
-          include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+      for (let attempt = 1; ; attempt++) {
+        const journal = await this.prisma.journal.findFirst({
+          where: { id, userId },
+          select: { tradeId: true, editorState: true, updatedAt: true },
         });
+        if (!journal) break;
+        const saved = await this.updateStandalone(id, userId, dto, journal);
+        if (saved !== STALE_READ) return saved;
+        // The note changed between the read and the write (possibly gaining
+        // a table): check it again as it is now.
+        if (attempt >= MAX_CONTENT_WRITE_ATTEMPTS) {
+          throw new ConflictException({
+            code: JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+            message: 'This journal entry changed while it was being saved.',
+            latest: await this.prisma.journal.findFirst({
+              where: { id, userId },
+              include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+            }),
+          });
+        }
       }
 
       // Legacy notes emitted by the list/search API have id === tradeId and
@@ -439,6 +411,93 @@ export class JournalService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Saves an edit to a standalone (or trade-linked) journal row as read in
+   * `journal`. Returns STALE_READ when a content write finds the row changed
+   * since that read, so the caller can check it again.
+   */
+  private async updateStandalone(
+    id: string,
+    userId: string,
+    dto: UpdateJournalDto,
+    journal: {
+      tradeId: string | null;
+      editorState: string | null;
+      updatedAt: Date;
+    },
+  ) {
+    if (dto.tradeId !== undefined && dto.tradeId !== journal.tradeId) {
+      throw new BadRequestException('Trade does not match the journal');
+    }
+    const data: Prisma.journalUpdateManyMutationInput = {};
+    if (dto.symbol !== undefined) data.symbol = dto.symbol;
+    if (dto.title !== undefined) data.title = dto.title;
+    if (dto.tags !== undefined) data.tags = dto.tags;
+    if (dto.plainText !== undefined) data.plainText = dto.plainText;
+    if (dto.editorState !== undefined) data.editorState = dto.editorState;
+    if (dto.isPinned !== undefined) data.isPinned = dto.isPinned;
+    if (dto.isArchived !== undefined) data.isArchived = dto.isArchived;
+
+    // SCRUM-85: a content save on a note that has, or gains, a table must
+    // come from an app that keeps tables and name the revision it edited.
+    // The check is on the stored note as well as the incoming one: an
+    // older app can damage one table and leave others in place, or drop
+    // them all. Pin and archive leave the note's content alone.
+    const incomingTables =
+      dto.editorState !== undefined && hasJournalTable(dto.editorState);
+    if (incomingTables) {
+      assertIncomingTablesAllowed(
+        dto.editorState!,
+        dto.appVersion,
+        Boolean(journal.tradeId),
+      );
+    }
+    const writesContent =
+      dto.editorState !== undefined || dto.plainText !== undefined;
+    if (
+      writesContent &&
+      (incomingTables || hasJournalTable(journal.editorState))
+    ) {
+      assertAppKeepsTables(dto.appVersion);
+      return await this.updateAtRevision(
+        id,
+        userId,
+        journal.tradeId,
+        dto.baseUpdatedAt,
+        data,
+      );
+    }
+
+    if (!writesContent) {
+      // Pin, archive, title, symbol or tags only: the note itself is untouched.
+      return await this.prisma.journal.update({
+        where: { id, userId, tradeId: journal.tradeId },
+        data,
+        include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+      });
+    }
+
+    // A content save on a note that had no table when it was read. Write it
+    // only if the note is still as read, so a table added meanwhile by
+    // another device can't be overwritten by an app that can't keep it.
+    const { count } = await this.prisma.journal.updateMany({
+      where: {
+        id,
+        userId,
+        tradeId: journal.tradeId,
+        updatedAt: journal.updatedAt,
+      },
+      data,
+    });
+    if (count === 0) return STALE_READ;
+    const saved = await this.prisma.journal.findFirst({
+      where: { id, userId },
+      include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+    });
+    if (!saved) throw new NotFoundException('Journal not found');
+    return saved;
   }
 
   /**
