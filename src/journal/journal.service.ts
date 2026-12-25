@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -10,6 +11,13 @@ import { SearchJournalDto } from './dto/search-journal.dto';
 import { IJournal } from './interfaces/journal.interface';
 import { Prisma } from '../../prisma/generated/prisma/client';
 import { parseInclusiveDateRangeEnd } from '../utils/date-range.util';
+import {
+  JOURNAL_TABLE_MAX_COLUMNS,
+  JOURNAL_TABLE_MAX_ROWS,
+  appVersionSupportsTables,
+  hasJournalTable,
+  journalTableViolation,
+} from './journal-tables.util';
 //import { TradeService } from 'src/trade/trade.service';
 
 const SAFE_JOURNAL_AUTHOR_SELECT = {
@@ -29,11 +37,76 @@ const SAFE_JOURNAL_AUTHOR_AND_TRADE_INCLUDE = {
   trade: true,
 } satisfies Prisma.journalInclude;
 
+/** Error codes the app reads to explain a refused save (SCRUM-85). */
+export const JOURNAL_SAVE_ERROR_CODES = {
+  tablesStandaloneOnly: 'JOURNAL_TABLES_STANDALONE_ONLY',
+  tableLimit: 'JOURNAL_TABLE_LIMIT',
+  tablesUnsupportedVersion: 'JOURNAL_TABLES_UNSUPPORTED_VERSION',
+  revisionRequired: 'JOURNAL_REVISION_REQUIRED',
+  revisionConflict: 'JOURNAL_REVISION_CONFLICT',
+} as const;
+
+/**
+ * Rules for a note that arrives with tables: tables live only in standalone
+ * journals, stay within the size caps, never nest, and come from an app that
+ * can keep them.
+ */
+function assertIncomingTablesAllowed(
+  editorState: string,
+  appVersion: string | undefined,
+  tradeLinked: boolean,
+) {
+  if (tradeLinked) {
+    throw new BadRequestException({
+      code: JOURNAL_SAVE_ERROR_CODES.tablesStandaloneOnly,
+      message: 'Tables can only be added to standalone journals.',
+    });
+  }
+  const violation = journalTableViolation(editorState);
+  if (violation) {
+    throw new BadRequestException({
+      code: JOURNAL_SAVE_ERROR_CODES.tableLimit,
+      message:
+        violation === 'nested'
+          ? 'Tables cannot be placed inside other tables.'
+          : `Tables can have at most ${JOURNAL_TABLE_MAX_COLUMNS} columns and ${JOURNAL_TABLE_MAX_ROWS} rows.`,
+      limit: violation,
+    });
+  }
+  assertAppKeepsTables(appVersion);
+}
+
+function assertAppKeepsTables(appVersion: string | undefined) {
+  if (!appVersionSupportsTables(appVersion)) {
+    throw new BadRequestException({
+      code: JOURNAL_SAVE_ERROR_CODES.tablesUnsupportedVersion,
+      message: 'Update Zenlot to save notes that contain tables.',
+    });
+  }
+}
+
+function parseRevision(value: string | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 @Injectable()
 export class JournalService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(createJournalDto: CreateJournalDto) {
+    if (
+      createJournalDto.editorState !== undefined &&
+      hasJournalTable(createJournalDto.editorState)
+    ) {
+      assertIncomingTablesAllowed(
+        createJournalDto.editorState,
+        createJournalDto.appVersion,
+        Boolean(createJournalDto.tradeId),
+      );
+    }
+
     if (createJournalDto.tradeId) {
       const trade = await this.prisma.trade.findFirst({
         where: {
@@ -254,13 +327,13 @@ export class JournalService {
       // not the record to mutate or a replacement relationship to write.
       const journal = await this.prisma.journal.findFirst({
         where: { id, userId },
-        select: { tradeId: true },
+        select: { tradeId: true, editorState: true },
       });
       if (journal) {
         if (dto.tradeId !== undefined && dto.tradeId !== journal.tradeId) {
           throw new BadRequestException('Trade does not match the journal');
         }
-        const data: Prisma.journalUpdateInput = {};
+        const data: Prisma.journalUpdateManyMutationInput = {};
         if (dto.symbol !== undefined) data.symbol = dto.symbol;
         if (dto.title !== undefined) data.title = dto.title;
         if (dto.tags !== undefined) data.tags = dto.tags;
@@ -268,6 +341,36 @@ export class JournalService {
         if (dto.editorState !== undefined) data.editorState = dto.editorState;
         if (dto.isPinned !== undefined) data.isPinned = dto.isPinned;
         if (dto.isArchived !== undefined) data.isArchived = dto.isArchived;
+
+        // SCRUM-85: a content save on a note that has, or gains, a table must
+        // come from an app that keeps tables and name the revision it edited.
+        // The check is on the stored note as well as the incoming one: an
+        // older app can damage one table and leave others in place, or drop
+        // them all. Pin and archive leave the note's content alone.
+        const incomingTables =
+          dto.editorState !== undefined && hasJournalTable(dto.editorState);
+        if (incomingTables) {
+          assertIncomingTablesAllowed(
+            dto.editorState!,
+            dto.appVersion,
+            Boolean(journal.tradeId),
+          );
+        }
+        const writesContent =
+          dto.editorState !== undefined || dto.plainText !== undefined;
+        if (
+          writesContent &&
+          (incomingTables || hasJournalTable(journal.editorState))
+        ) {
+          assertAppKeepsTables(dto.appVersion);
+          return await this.updateAtRevision(
+            id,
+            userId,
+            journal.tradeId,
+            dto.baseUpdatedAt,
+            data,
+          );
+        }
 
         return await this.prisma.journal.update({
           where: { id, userId, tradeId: journal.tradeId },
@@ -280,6 +383,9 @@ export class JournalService {
       // only exist for owned trades that already have note content.
       if (dto.tradeId !== id) {
         throw new NotFoundException('Journal not found');
+      }
+      if (dto.editorState !== undefined && hasJournalTable(dto.editorState)) {
+        assertIncomingTablesAllowed(dto.editorState, dto.appVersion, true);
       }
       const where = { id, userId, plainText: { not: null } };
       const trade = await this.prisma.trade.findFirst({
@@ -333,6 +439,48 @@ export class JournalService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Writes the edit only if the note is still at the revision the app started
+   * from, in one statement, so two saves of the same revision can't both
+   * land. A stale or missing revision is refused and the latest note goes
+   * back with the conflict, so the app can show it without losing its draft.
+   */
+  private async updateAtRevision(
+    id: string,
+    userId: string,
+    tradeId: string | null,
+    baseUpdatedAt: string | undefined,
+    data: Prisma.journalUpdateManyMutationInput,
+  ) {
+    const base = parseRevision(baseUpdatedAt);
+    if (!base) {
+      throw new BadRequestException({
+        code: JOURNAL_SAVE_ERROR_CODES.revisionRequired,
+        message: 'Reload this journal entry before saving it.',
+      });
+    }
+    // Always move the revision forward, even within the same millisecond, so
+    // the revision this save replaces can never match again.
+    const updatedAt = new Date(Math.max(Date.now(), base.getTime() + 1));
+    const { count } = await this.prisma.journal.updateMany({
+      where: { id, userId, tradeId, updatedAt: base },
+      data: { ...data, updatedAt },
+    });
+    const latest = await this.prisma.journal.findFirst({
+      where: { id, userId },
+      include: SAFE_JOURNAL_AUTHOR_INCLUDE,
+    });
+    if (!latest) throw new NotFoundException('Journal not found');
+    if (count === 0) {
+      throw new ConflictException({
+        code: JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+        message: 'This journal entry changed since you started editing it.',
+        latest,
+      });
+    }
+    return latest;
   }
 
   remove(id: string) {

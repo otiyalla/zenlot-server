@@ -25,6 +25,7 @@ describe('JournalService', () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
     },
@@ -171,7 +172,7 @@ describe('JournalService', () => {
 
       expect(prisma.journal.findFirst).toHaveBeenCalledWith({
         where: { id: 'journal-1', userId: owner },
-        select: { tradeId: true },
+        select: { tradeId: true, editorState: true },
       });
       expect(prisma.journal.update).toHaveBeenCalledWith({
         where: { id: 'journal-1', userId: owner, tradeId: null },

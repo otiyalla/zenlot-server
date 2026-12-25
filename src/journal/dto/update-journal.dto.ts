@@ -1,6 +1,12 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { CreateJournalDto } from './create-journal.dto';
-import { IsString, IsOptional, IsBoolean, IsArray } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsBoolean,
+  IsArray,
+  IsISO8601,
+} from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class UpdateJournalDto extends PartialType(CreateJournalDto) {
@@ -39,4 +45,13 @@ export class UpdateJournalDto extends PartialType(CreateJournalDto) {
   @IsBoolean()
   @ApiProperty({ description: 'Indicates if the journal entry is archived' })
   isArchived?: boolean;
+
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  @ApiProperty({
+    description:
+      'The journal revision (its updatedAt) the edit started from. Required to save a note with tables; a stale revision is rejected with 409.',
+    required: false,
+  })
+  baseUpdatedAt?: string;
 }
