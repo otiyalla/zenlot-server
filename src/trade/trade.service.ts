@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { CreateTradeDto } from './dto/create-trade.dto';
 import { UpdateTradeDto } from './dto/update-trade.dto';
 import { DateRangeDto } from './dto/date-range.dto';
@@ -10,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, trade } from '../../prisma/generated/prisma/client';
 import { RiskCalculationService } from '../risk/risk-calculation.service';
 import { SETTLED_STATUSES, TradeLogService } from '../risk/trade-log.service';
+import { assertTradeNoteHasNoTable } from '../journal/journal-tables.util';
 
 /**
  * Fields whose change alters a trade's capital exposure or reward sizing, so a
@@ -247,6 +252,9 @@ export class TradeService {
     updateTradeDto: UpdateTradeDto,
     preservePlannedRr = false,
   ): Prisma.tradeUpdateInput {
+    // Trade notes can't hold tables (SCRUM-85). Every update, the manual
+    // close included, builds its data here before writing anything.
+    assertTradeNoteHasNoTable(updateTradeDto.editorState);
     const {
       id: _,
       createdAt,
@@ -290,6 +298,8 @@ export class TradeService {
     updateTradeDto: UpdateTradeDto,
     language: string = 'en',
   ) {
+    // Refused before the risk recompute or any settlement runs (SCRUM-85).
+    assertTradeNoteHasNoTable(updateTradeDto.editorState);
     const existing = await this.findOneForUser(id, userId);
     const preservePlannedRr =
       existing.status === 'open' && existing.capitalExposurePct !== null;

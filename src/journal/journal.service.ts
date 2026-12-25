@@ -17,6 +17,7 @@ import {
   appVersionSupportsTables,
   hasJournalTable,
   journalTableViolation,
+  JOURNAL_TABLES_STANDALONE_ONLY,
 } from './journal-tables.util';
 //import { TradeService } from 'src/trade/trade.service';
 
@@ -39,7 +40,7 @@ const SAFE_JOURNAL_AUTHOR_AND_TRADE_INCLUDE = {
 
 /** Error codes the app reads to explain a refused save (SCRUM-85). */
 export const JOURNAL_SAVE_ERROR_CODES = {
-  tablesStandaloneOnly: 'JOURNAL_TABLES_STANDALONE_ONLY',
+  tablesStandaloneOnly: JOURNAL_TABLES_STANDALONE_ONLY,
   tableLimit: 'JOURNAL_TABLE_LIMIT',
   tablesUnsupportedVersion: 'JOURNAL_TABLES_UNSUPPORTED_VERSION',
   revisionRequired: 'JOURNAL_REVISION_REQUIRED',
@@ -69,7 +70,9 @@ function assertIncomingTablesAllowed(
       message:
         violation === 'nested'
           ? 'Tables cannot be placed inside other tables.'
-          : `Tables can have at most ${JOURNAL_TABLE_MAX_COLUMNS} columns and ${JOURNAL_TABLE_MAX_ROWS} rows.`,
+          : violation === 'invalid'
+            ? 'A table in this note is damaged. Delete it and add it again.'
+            : `Tables can have at most ${JOURNAL_TABLE_MAX_COLUMNS} columns and ${JOURNAL_TABLE_MAX_ROWS} rows.`,
       limit: violation,
     });
   }

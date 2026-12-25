@@ -435,6 +435,37 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
     expect(rows[0].plainText).toBe('Week 51');
   });
 
+  it.each([
+    ['a null row', { type: 'table', children: [null] }],
+    [
+      'a null cell',
+      { type: 'table', children: [{ type: 'tablerow', children: [null] }] },
+    ],
+    ['no rows', { type: 'table', children: [] }],
+    [
+      'a cell spanning 51 rows',
+      {
+        type: 'table',
+        children: [
+          {
+            type: 'tablerow',
+            children: [{ type: 'tablecell', rowSpan: 51, children: [] }],
+          },
+        ],
+      },
+    ],
+  ])(
+    'refuses a table with %s and leaves the note and revision as they were',
+    async (_label, broken) => {
+      await expectCode(
+        edit({ editorState: state(paragraph('Week 51'), broken) }),
+        JOURNAL_SAVE_ERROR_CODES.tableLimit,
+      );
+      expect(rows[0].editorState).toBe(TABLE_NOTE);
+      expect(rows[0].updatedAt).toEqual(REVISION);
+    },
+  );
+
   it('keeps tables out of trade-linked journals and legacy trade notes', async () => {
     rows[0].tradeId = 'trade-1';
     rows[0].editorState = PLAIN_NOTE;
@@ -492,6 +523,21 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
       ];
       expect(data.editorState).toBe(TABLE_NOTE);
       expect(data).not.toHaveProperty('appVersion');
+    });
+
+    it('refuses a damaged table in a new note', async () => {
+      await expectCode(
+        service.create(
+          dto({
+            editorState: state(paragraph('x'), {
+              type: 'table',
+              children: [{ type: 'tablerow', children: [null] }],
+            }),
+          }),
+        ),
+        JOURNAL_SAVE_ERROR_CODES.tableLimit,
+      );
+      expect(prisma.journal.create).not.toHaveBeenCalled();
     });
 
     it('refuses a table note from an app without table support', async () => {

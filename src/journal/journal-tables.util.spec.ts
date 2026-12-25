@@ -50,22 +50,96 @@ describe('journal table helpers', () => {
     expect(hasJournalTable('null')).toBe(false);
   });
 
-  it('measures every table, counting merged columns', () => {
-    const merged = {
-      type: 'table',
-      children: [
-        { type: 'tablerow', children: [cell('a', { colSpan: 3 })] },
-        { type: 'tablerow', children: [cell(), cell()] },
-      ],
-    };
+  it('measures every table in the note', () => {
     expect(
       findJournalTables(
-        editorStateWith(paragraph('a'), tableNode(3, 4), merged),
+        editorStateWith(paragraph('a'), tableNode(3, 4), tableNode(1, 2)),
       ),
     ).toEqual([
-      { rows: 3, columns: 4, nested: false },
-      { rows: 2, columns: 3, nested: false },
+      { rows: 3, columns: 4, nested: false, wellFormed: true },
+      { rows: 1, columns: 2, nested: false, wellFormed: true },
     ]);
+  });
+
+  it('accepts the spans of 1 the app writes on every cell', () => {
+    const plain = {
+      type: 'table',
+      children: [
+        {
+          type: 'tablerow',
+          children: [
+            cell('a', { colSpan: 1, rowSpan: 1 }),
+            cell('b', { colSpan: 1, rowSpan: 1 }),
+          ],
+        },
+      ],
+    };
+    expect(journalTableViolation(editorStateWith(plain))).toBeNull();
+  });
+
+  it.each([
+    ['a null row', { type: 'table', children: [null] }],
+    [
+      'a null cell',
+      { type: 'table', children: [{ type: 'tablerow', children: [null] }] },
+    ],
+    ['no rows', { type: 'table', children: [] }],
+    ['no children at all', { type: 'table' }],
+    [
+      'an empty row',
+      { type: 'table', children: [{ type: 'tablerow', children: [] }] },
+    ],
+    [
+      'a row that is not a table row',
+      { type: 'table', children: [paragraph('loose text')] },
+    ],
+    [
+      'a cell that is not a table cell',
+      {
+        type: 'table',
+        children: [{ type: 'tablerow', children: [paragraph('x')] }],
+      },
+    ],
+    [
+      'rows of different widths',
+      {
+        type: 'table',
+        children: [
+          { type: 'tablerow', children: [cell(), cell()] },
+          { type: 'tablerow', children: [cell()] },
+        ],
+      },
+    ],
+    [
+      'a merged column',
+      {
+        type: 'table',
+        children: [{ type: 'tablerow', children: [cell('a', { colSpan: 3 })] }],
+      },
+    ],
+    [
+      'a row span past the row cap',
+      {
+        type: 'table',
+        children: [
+          { type: 'tablerow', children: [cell('a', { rowSpan: 51 })] },
+        ],
+      },
+    ],
+    [
+      'a span that is not a whole number',
+      {
+        type: 'table',
+        children: [
+          { type: 'tablerow', children: [cell('a', { colSpan: '2' })] },
+        ],
+      },
+    ],
+  ])('rejects a table with %s without throwing', (_label, table) => {
+    const state = editorStateWith(paragraph('before'), table);
+    expect(() => findJournalTables(state)).not.toThrow();
+    expect(hasJournalTable(state)).toBe(true);
+    expect(journalTableViolation(state)).toBe('invalid');
   });
 
   it('flags a table nested in a cell', () => {
@@ -80,8 +154,8 @@ describe('journal table helpers', () => {
     };
     const state = editorStateWith(outer);
     expect(findJournalTables(state)).toEqual([
-      { rows: 1, columns: 1, nested: false },
-      { rows: 1, columns: 1, nested: true },
+      { rows: 1, columns: 1, nested: false, wellFormed: true },
+      { rows: 1, columns: 1, nested: true, wellFormed: true },
     ]);
     expect(journalTableViolation(state)).toBe('nested');
   });

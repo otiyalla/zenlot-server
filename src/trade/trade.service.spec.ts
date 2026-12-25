@@ -320,6 +320,89 @@ describe('TradeService', () => {
     });
   });
 
+  describe('trade notes with tables (SCRUM-85)', () => {
+    const tableNote = JSON.stringify({
+      root: {
+        type: 'root',
+        children: [
+          {
+            type: 'table',
+            children: [
+              {
+                type: 'tablerow',
+                children: [{ type: 'tablecell', children: [] }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const refused = {
+      response: { code: 'JOURNAL_TABLES_STANDALONE_ONLY' },
+    };
+
+    beforeEach(() => {
+      findFirst.mockResolvedValue({
+        id: 't1',
+        userId: 'u1',
+        status: 'open',
+        capitalExposurePct: 1,
+      });
+    });
+
+    it('refuses an edit and writes nothing', async () => {
+      await expect(
+        service.updateForUser('t1', 'u1', {
+          id: 't1',
+          editorState: tableNote,
+        } as unknown as UpdateTradeDto),
+      ).rejects.toMatchObject(refused);
+      expect(update).not.toHaveBeenCalled();
+      expect(calculate).not.toHaveBeenCalled();
+    });
+
+    it('refuses a manual close and settles nothing', async () => {
+      await expect(
+        service.updateForUser('t1', 'u1', {
+          id: 't1',
+          status: 'closed_in_profit',
+          closedPrice: 1.12,
+          editorState: tableNote,
+        } as unknown as UpdateTradeDto),
+      ).rejects.toMatchObject(refused);
+      expect(settleManualClose).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('refuses a direct update', async () => {
+      await expect(
+        service.update('t1', {
+          id: 't1',
+          editorState: tableNote,
+        } as unknown as UpdateTradeDto),
+      ).rejects.toMatchObject(refused);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('still saves plain trade notes and other changes', async () => {
+      await service.update('t1', {
+        id: 't1',
+        plainText: 'Held to target',
+        editorState: JSON.stringify({
+          root: {
+            type: 'root',
+            children: [{ type: 'paragraph', children: [] }],
+          },
+        }),
+        tags: ['plan'],
+      } as unknown as UpdateTradeDto);
+      expect(dataOf(update)).toMatchObject({
+        plainText: 'Held to target',
+        tags: ['plan'],
+      });
+    });
+  });
+
   describe('updateForUser settling close', () => {
     const openTrade = {
       id: 't1',

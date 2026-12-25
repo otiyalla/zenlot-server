@@ -8,6 +8,11 @@
  * refuse saves that could damage them.
  */
 
+import { BadRequestException } from '@nestjs/common';
+
+/** Error code for a table sent to a trade note or trade-linked journal. */
+export const JOURNAL_TABLES_STANDALONE_ONLY = 'JOURNAL_TABLES_STANDALONE_ONLY';
+
 /** Upper bounds per table, matching the app (PRD Phase 2, provisional). */
 export const JOURNAL_TABLE_MAX_COLUMNS = 10;
 export const JOURNAL_TABLE_MAX_ROWS = 50;
@@ -32,14 +37,22 @@ export interface JournalTableShape {
   columns: number;
   /** The table sits inside another table's cell. */
   nested: boolean;
+  /**
+   * The table is a plain, filled grid: at least one row, every row a
+   * `tablerow` of `tablecell`s, every row as wide as the others, and no
+   * merged cells (spans of 1 only), as the app's editor makes them.
+   */
+  wellFormed: boolean;
 }
 
-export type JournalTableViolation = 'rows' | 'columns' | 'nested';
+/** `invalid`: a table that isn't a plain grid (see `wellFormed`). */
+export type JournalTableViolation = 'rows' | 'columns' | 'nested' | 'invalid';
 
 type EditorNode = {
   type?: unknown;
   children?: unknown;
   colSpan?: unknown;
+  rowSpan?: unknown;
 };
 
 function childrenOf(node: EditorNode): EditorNode[] {
@@ -58,20 +71,54 @@ function parseRoot(editorState: string | null | undefined): EditorNode | null {
   }
 }
 
+function isNode(value: unknown): value is EditorNode {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A span the app's grid can hold: absent, or exactly 1 (no merged cells). */
+function isPlainSpan(span: unknown): boolean {
+  return span === undefined || span === 1;
+}
+
+/**
+ * The table's size and whether it is a plain grid. Anything else in its
+ * children (null, text, a non-row) or in a row's (a non-cell), a merged cell,
+ * an empty table or row, or rows of different widths makes it not well formed.
+ */
 function shapeOf(table: EditorNode, nested: boolean): JournalTableShape {
-  const rows = childrenOf(table).filter((row) => row.type === 'tablerow');
+  const children = Array.isArray(table.children)
+    ? (table.children as unknown[])
+    : [];
+  let wellFormed = Array.isArray(table.children) && children.length > 0;
+  let rows = 0;
   let columns = 0;
-  for (const row of rows) {
-    let width = 0;
-    for (const cell of childrenOf(row)) {
-      if (cell.type !== 'tablecell') continue;
-      const span =
-        typeof cell.colSpan === 'number' && cell.colSpan > 1 ? cell.colSpan : 1;
-      width += span;
+  let firstWidth: number | null = null;
+  for (const row of children) {
+    if (!isNode(row) || row.type !== 'tablerow') {
+      wellFormed = false;
+      continue;
     }
+    rows += 1;
+    const cells = Array.isArray(row.children)
+      ? (row.children as unknown[])
+      : [];
+    if (!Array.isArray(row.children) || cells.length === 0) wellFormed = false;
+    let width = 0;
+    for (const cell of cells) {
+      if (!isNode(cell) || cell.type !== 'tablecell') {
+        wellFormed = false;
+        continue;
+      }
+      if (!isPlainSpan(cell.colSpan) || !isPlainSpan(cell.rowSpan)) {
+        wellFormed = false;
+      }
+      width += 1;
+    }
+    if (firstWidth === null) firstWidth = width;
+    else if (width !== firstWidth) wellFormed = false;
     columns = Math.max(columns, width);
   }
-  return { rows: rows.length, columns, nested };
+  return { rows, columns, nested, wellFormed };
 }
 
 /** Every table in the note, in document order, nested ones included. */
@@ -92,7 +139,7 @@ export function findJournalTables(
     const children = childrenOf(node);
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i];
-      if (child && typeof child === 'object') {
+      if (isNode(child)) {
         stack.push({ node: child, insideTable: insideTable || isTable });
       }
     }
@@ -112,6 +159,7 @@ export function journalTableViolation(
 ): JournalTableViolation | null {
   for (const table of findJournalTables(editorState)) {
     if (table.nested) return 'nested';
+    if (!table.wellFormed) return 'invalid';
     if (table.columns > JOURNAL_TABLE_MAX_COLUMNS) return 'columns';
     if (table.rows > JOURNAL_TABLE_MAX_ROWS) return 'rows';
   }
@@ -137,4 +185,21 @@ export function appVersionSupportsTables(
     if (version[i] !== min[i]) return version[i] > min[i];
   }
   return true;
+}
+
+/**
+ * Refuses a trade note that holds a table (SCRUM-85). Trade notes are written
+ * by the trade routes (logging, editing and closing a trade) and their editors
+ * can't show or keep tables, so tables stay in standalone journals. Call this
+ * before anything is written, so a refused request changes nothing.
+ */
+export function assertTradeNoteHasNoTable(
+  editorState: string | null | undefined,
+): void {
+  if (hasJournalTable(editorState)) {
+    throw new BadRequestException({
+      code: JOURNAL_TABLES_STANDALONE_ONLY,
+      message: 'Tables can only be added to standalone journals.',
+    });
+  }
 }
