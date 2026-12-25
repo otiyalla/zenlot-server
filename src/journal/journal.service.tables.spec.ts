@@ -315,6 +315,35 @@ describe('JournalService table save safeguards (SCRUM-85)', () => {
     );
   });
 
+  it('rejects the slower of two saves that both removed the last table', async () => {
+    // Both devices edited the table note at REVISION and removed its table.
+    await edit({ plainText: 'Phone', editorState: PLAIN_NOTE });
+    expect(rows[0].plainText).toBe('Phone');
+
+    await expectCode(
+      edit({ plainText: 'Tablet', editorState: PLAIN_NOTE }),
+      JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+    );
+    expect(rows[0].plainText).toBe('Phone');
+  });
+
+  it('checks a plain note save against the revision it names', async () => {
+    rows[0].editorState = PLAIN_NOTE;
+    rows[0].updatedAt = new Date(REVISION.getTime() + 5);
+
+    await expectCode(
+      edit({ plainText: 'From an older version', editorState: PLAIN_NOTE }),
+      JOURNAL_SAVE_ERROR_CODES.revisionConflict,
+    );
+    await expect(
+      edit({
+        plainText: 'From the latest version',
+        editorState: PLAIN_NOTE,
+        baseUpdatedAt: rows[0].updatedAt.toISOString(),
+      }),
+    ).resolves.toMatchObject({ plainText: 'From the latest version' });
+  });
+
   it('re-checks an older app’s save when a table is added between its read and write', async () => {
     rows[0].editorState = PLAIN_NOTE;
     // Another device adds the first table right after the older app's read.

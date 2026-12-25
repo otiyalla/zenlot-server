@@ -478,6 +478,20 @@ export class JournalService {
         data,
       );
     }
+    if (writesContent && dto.baseUpdatedAt !== undefined) {
+      // A content save that names the revision it edited is checked against
+      // that revision even with no table on either side, so a save made from
+      // an older version can't overwrite a newer one, such as after two
+      // devices both removed a note's last table. Older apps send no
+      // revision and keep the check against the note as read below.
+      return await this.updateAtRevision(
+        id,
+        userId,
+        journal.tradeId,
+        dto.baseUpdatedAt,
+        data,
+      );
+    }
 
     // Pin, archive, title, symbol or tags only, or a content save on a note
     // that had no table when it was read. Write it only if the note is still
