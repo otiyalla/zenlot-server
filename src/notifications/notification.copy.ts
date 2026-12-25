@@ -33,9 +33,11 @@ const resolveLocale = (locale?: string): NotificationLocale =>
 
 // Notification body shown in the tray; kept short so it reads well collapsed.
 const COACHING_BODY_MAX = 220;
-// Full coaching carried in the data payload (re-surfaced on tap). Capped to stay
-// well under the ~4KB APNs/FCM push payload limit.
-const COACHING_DATA_MAX = 2500;
+// Full coaching carried in the data payload (re-surfaced on tap). Capped in
+// UTF-8 bytes, not characters, to stay well under the ~4KB APNs/FCM push payload
+// limit: a Devanagari character takes 3 bytes, so 2,500 Hindi characters would
+// overflow it (SCRUM-90). ASCII text keeps its 2,500-character cap.
+const COACHING_DATA_MAX_BYTES = 2500;
 
 /**
  * Lightweight markdown/whitespace cleanup for notification surfaces. The coach
@@ -58,6 +60,25 @@ const toPlainText = (input: string): string =>
 
 const truncate = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+
+const utf8Length = (text: string): number => Buffer.byteLength(text, 'utf8');
+
+/** Like truncate, but the result (with its ellipsis) fits in `maxBytes` of UTF-8. */
+export const truncateUtf8 = (text: string, maxBytes: number): string => {
+  if (utf8Length(text) <= maxBytes) return text;
+  const ellipsis = '…';
+  const budget = maxBytes - utf8Length(ellipsis);
+  let end = 0;
+  let used = 0;
+  // Walk whole code points so a surrogate pair is never split.
+  for (const char of text) {
+    const size = utf8Length(char);
+    if (used + size > budget) break;
+    used += size;
+    end += char.length;
+  }
+  return `${text.slice(0, end).trimEnd()}${ellipsis}`;
+};
 
 /** Formats a signed money amount, e.g. +$123.45 / -€80.00. */
 export const formatSignedAmount = (
@@ -195,7 +216,7 @@ export function buildCoachingReadyContent(
     title: copy.title,
     body: plain ? truncate(plain, COACHING_BODY_MAX) : copy.fallback,
     data: plain
-      ? { ...data, coaching: truncate(plain, COACHING_DATA_MAX) }
+      ? { ...data, coaching: truncateUtf8(plain, COACHING_DATA_MAX_BYTES) }
       : data,
   };
 }

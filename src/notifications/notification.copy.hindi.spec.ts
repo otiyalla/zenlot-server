@@ -6,6 +6,7 @@ import {
   buildJournalReminderContent,
   buildTradeClosedContent,
   formatSignedAmount,
+  truncateUtf8,
 } from './notification.copy';
 
 // SCRUM-90: every push has Hindi copy. Before this, a 'hi' locale fell back to
@@ -61,5 +62,25 @@ describe('Hindi notification copy', () => {
 
   it('formats amounts with Western digits', () => {
     expect(formatSignedAmount(-1234567, 'INR', 'hi')).toBe('-₹12,34,567.00');
+  });
+
+  // A Devanagari character is 3 bytes in UTF-8, so a character cap alone let a
+  // long Hindi coaching reply push the payload past the ~4KB push limit.
+  it('caps the Hindi coaching payload by bytes, not characters', () => {
+    const coaching = 'स्टॉप लॉस '.repeat(400);
+    const c = buildCoachingReadyContent('EURUSD', coaching, 'hi', data);
+    expect(Buffer.byteLength(c.data.coaching, 'utf8')).toBeLessThanOrEqual(
+      2500,
+    );
+    expect(c.data.coaching.endsWith('…')).toBe(true);
+  });
+
+  it('keeps ASCII coaching at about the same 2,500-character cap', () => {
+    expect(truncateUtf8('a'.repeat(2500), 2500)).toBe('a'.repeat(2500));
+    expect(truncateUtf8('a'.repeat(3000), 2500)).toHaveLength(2498);
+  });
+
+  it('never splits a character', () => {
+    expect(truncateUtf8('😀😀😀', 9)).toBe('😀…');
   });
 });
