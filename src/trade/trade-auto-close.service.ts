@@ -315,6 +315,7 @@ export class TradeAutoCloseService implements OnModuleInit {
           weeklyBreached: true,
           monthlyBreached: true,
           lastResetLocalDate: true,
+          updatedAt: true,
         },
       });
       return { before, after };
@@ -345,7 +346,7 @@ export class TradeAutoCloseService implements OnModuleInit {
         void this.notifications.notifyDrawdownBreach(
           trade.userId,
           period,
-          occurredAt,
+          settlement.after.updatedAt,
           settlement.after.lastResetLocalDate,
         );
       }

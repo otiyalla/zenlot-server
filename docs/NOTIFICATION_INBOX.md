@@ -32,7 +32,7 @@ Producer calls use NotificationInboxService.record with immutable source eventKe
 |---|---|
 | Automatic trade close | Persisted trade ID and closure timestamp |
 | Coaching ready | Governance log ID, original BullMQ job timestamp, full original formatted coaching |
-| Drawdown alert | Period and local breaker-reset window captured in settlement, Monday week start or calendar month |
+| Drawdown alert | Period and local breaker-reset window captured in settlement, Monday week start or calendar month; occurrence is the persisted drawdown-state update timestamp, independent of the trade's historic close date |
 | Governance alert | Governance log ID and creation timestamp |
 | Journal reminder | Claimed local YYYY-MM-DD (actual scheduled instant, DST-aware) |
 | Weekly behavioral review | Scheduled Sunday UTC week start; retries can generate a different report ID but not another notification that week |

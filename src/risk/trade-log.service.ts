@@ -382,13 +382,14 @@ export class TradeLogService {
       },
     );
 
-    // Push: drawdown circuit breaker(s) this close newly tripped. Best-effort.
+    // The breaker trips in the settlement, not at a trader-supplied historical
+    // close date. Use the timestamp persisted on the post-settlement row.
     for (const period of newlyBreachedPeriods(before, after)) {
       if (after) {
         void this.notifications.notifyDrawdownBreach(
           userId,
           period,
-          updated.closedAt ?? after.updatedAt,
+          after.updatedAt,
           after.lastResetLocalDate,
         );
       }
@@ -667,13 +668,14 @@ export class TradeLogService {
       },
     );
 
-    // Push: drawdown circuit breaker(s) this close newly tripped. Best-effort.
+    // The breaker trips in the settlement, not at a trader-supplied historical
+    // close date. Use the timestamp persisted on the post-settlement row.
     for (const period of newlyBreachedPeriods(before, after)) {
       if (after) {
         void this.notifications.notifyDrawdownBreach(
           userId,
           period,
-          updated.closedAt ?? after.updatedAt,
+          after.updatedAt,
           after.lastResetLocalDate,
         );
       }
