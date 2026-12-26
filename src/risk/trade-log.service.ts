@@ -266,6 +266,7 @@ export class TradeLogService {
         tradeId: created.id,
         governanceLogId: log.id,
         symbol: calculation.symbol,
+        occurredAt: log.createdAt,
       });
     }
 
@@ -372,6 +373,8 @@ export class TradeLogService {
             dailyBreached: true,
             weeklyBreached: true,
             monthlyBreached: true,
+            lastResetLocalDate: true,
+            updatedAt: true,
           },
         });
 
@@ -379,9 +382,17 @@ export class TradeLogService {
       },
     );
 
-    // Push: drawdown circuit breaker(s) this close newly tripped. Best-effort.
+    // The breaker trips in the settlement, not at a trader-supplied historical
+    // close date. Use the timestamp persisted on the post-settlement row.
     for (const period of newlyBreachedPeriods(before, after)) {
-      void this.notifications.notifyDrawdownBreach(userId, period);
+      if (after) {
+        void this.notifications.notifyDrawdownBreach(
+          userId,
+          period,
+          after.updatedAt,
+          after.lastResetLocalDate,
+        );
+      }
     }
 
     // Emit trade-closed event so clients update trade history and analytics.
@@ -648,6 +659,8 @@ export class TradeLogService {
             dailyBreached: true,
             weeklyBreached: true,
             monthlyBreached: true,
+            lastResetLocalDate: true,
+            updatedAt: true,
           },
         });
 
@@ -655,9 +668,17 @@ export class TradeLogService {
       },
     );
 
-    // Push: drawdown circuit breaker(s) this close newly tripped. Best-effort.
+    // The breaker trips in the settlement, not at a trader-supplied historical
+    // close date. Use the timestamp persisted on the post-settlement row.
     for (const period of newlyBreachedPeriods(before, after)) {
-      void this.notifications.notifyDrawdownBreach(userId, period);
+      if (after) {
+        void this.notifications.notifyDrawdownBreach(
+          userId,
+          period,
+          after.updatedAt,
+          after.lastResetLocalDate,
+        );
+      }
     }
 
     // Emit trade-closed event so the client (TradeProvider) updates tradeHistory

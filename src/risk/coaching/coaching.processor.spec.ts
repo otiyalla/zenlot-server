@@ -3,7 +3,10 @@ import { CoachingProcessor, CoachingJobData } from './coaching.processor';
 import { CoachingService } from './coaching.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QuoteGateway } from '../../quote/quote.gateway';
-import { NotificationsService } from '../../notifications/notifications.service';
+import {
+  NotificationsService,
+  DispatchResult,
+} from '../../notifications/notifications.service';
 
 const jobData: CoachingJobData = {
   governanceLogId: 'g1',
@@ -19,7 +22,16 @@ function make(coachingResult: string | null) {
   const generateCoaching = jest.fn().mockResolvedValue(coachingResult);
   const update = jest.fn().mockResolvedValue({});
   const emitCoachingReady = jest.fn();
-  const notifyCoachingReady = jest.fn().mockResolvedValue(undefined);
+  const notifyCoachingReady = jest.fn(
+    (
+      _userId: string,
+      params: { onOutcome: (outcome: DispatchResult) => void },
+    ) => {
+      const outcome = { recorded: true, notificationId: 'inbox-id' };
+      params.onOutcome(outcome);
+      return Promise.resolve(outcome);
+    },
+  );
 
   const processor = new CoachingProcessor(
     { generateCoaching } as unknown as CoachingService,
@@ -30,7 +42,10 @@ function make(coachingResult: string | null) {
   return { processor, update, emitCoachingReady, notifyCoachingReady };
 }
 
-const job = { data: jobData } as Job<CoachingJobData>;
+const job = {
+  data: jobData,
+  timestamp: Date.parse('2026-06-23T10:00Z'),
+} as Job<CoachingJobData>;
 
 describe('CoachingProcessor.process', () => {
   it('persists the coaching and pushes it over WebSocket', async () => {
@@ -45,6 +60,7 @@ describe('CoachingProcessor.process', () => {
       governanceLogId: 'g1',
       tradeId: 't1',
       coaching: 'Solid setup.',
+      notificationId: 'inbox-id',
     });
   });
 

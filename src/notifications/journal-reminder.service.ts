@@ -41,7 +41,7 @@ export class JournalReminderService {
   async sendDueReminders(now: Date = new Date()): Promise<void> {
     const prefs = await withTransientRetry(() =>
       this.prisma.notificationPreference.findMany({
-        where: { pushEnabled: true, journalReminders: true },
+        where: { journalReminders: true },
         include: { user: { select: { timezone: true, language: true } } },
       }),
     );
@@ -140,13 +140,13 @@ export class JournalReminderService {
       ) {
         return;
       }
-      // ISO local dates sort chronologically. A later delivery also satisfies
+      // ISO local dates sort chronologically. A later record also satisfies
       // an older due date that can appear after reminderHour is moved later.
       if (pref.lastReminderLocalDate && pref.lastReminderLocalDate >= dueDate) {
         return;
       }
 
-      // Lease the due date before crossing the push-transport boundary. The
+      // Lease the due date before crossing the recording boundary. The
       // date remains persisted after retryable failures, so a local-midnight
       // rollover cannot turn an outstanding reminder into today's schedule.
       const claimedAt = new Date();
@@ -155,12 +155,9 @@ export class JournalReminderService {
         this.prisma.notificationPreference.updateMany({
           where: {
             userId: pref.userId,
-            pushEnabled: true,
             journalReminders: true,
             journalRemindersEnabledAt: pref.journalRemindersEnabledAt,
             reminderHour: pref.reminderHour,
-            quietHoursStart: pref.quietHoursStart,
-            quietHoursEnd: pref.quietHoursEnd,
             user: { timezone },
             AND: [
               {
@@ -191,10 +188,31 @@ export class JournalReminderService {
       );
       if (claim.count === 0) return;
 
-      let delivered: boolean;
-      try {
-        delivered = await this.notifications.notifyJournalReminder(
+      let recorded: boolean;
+      let completed = false;
+      const complete = async () => {
+        await this.completeOwnedClaim(
           pref.userId,
+          dueDate,
+          claimedAt,
+          timezone,
+          new Date(),
+        );
+        completed = true;
+      };
+      try {
+        recorded = await this.notifications.notifyJournalReminder(
+          pref.userId,
+          {
+            localDate: dueDate,
+            occurredAt: scheduledReminderOccurrence(
+              dueDate,
+              pref.reminderHour,
+              timezone,
+            ),
+            claimedAt,
+            onRecorded: complete,
+          },
           {
             db: this.prisma,
             preference: pref,
@@ -213,14 +231,11 @@ export class JournalReminderService {
       }
       // Complete or release only the lease owned by this attempt, so a slow
       // worker cannot overwrite a replacement lease after its own expires.
-      if (delivered) {
-        await this.completeOwnedClaim(
-          pref.userId,
-          dueDate,
-          claimedAt,
-          timezone,
-          new Date(),
-        );
+      if (recorded) {
+        // Production dispatch completes immediately after record commit, not
+        // after Expo. If that source acknowledgement failed, retry it now;
+        // duplicate detection protects a later sweep from sending again.
+        if (!completed) await complete();
       } else {
         const release = await withTransientRetry(() =>
           this.prisma.notificationPreference.updateMany({
@@ -318,8 +333,8 @@ export class JournalReminderService {
     );
     if (completion.count === 1) return;
 
-    // The user's timezone can change while the push transport is in flight.
-    // Re-read that scheduling basis and count the delivered notification
+    // The user's timezone can change while the recording is in flight.
+    // Re-read that scheduling basis and count the recorded notification
     // against the local date at completion. The timezone predicate is a CAS:
     // if it changes again before the write, retry with the latest basis.
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -464,4 +479,43 @@ function preferenceWasEnabledAfterDueDate(
     enabled.second * 1000 +
     enabled.millisecond;
   return enabledTime > reminderHour * 60 * 60 * 1000;
+}
+
+/** The first real instant for the scheduled local hour; if DST skips that
+ * hour, use the corresponding time after the gap. The date, not UTC offset or
+ * retry time, is the dedupe key. */
+export function scheduledReminderOccurrence(
+  dueDate: string,
+  reminderHour: number,
+  timezone: string,
+): Date {
+  const nominal = Date.parse(
+    `${dueDate}T${String(reminderHour).padStart(2, '0')}:00:00.000Z`,
+  );
+  const DAY = 24 * 60 * 60 * 1000;
+  const wallMillis = (epoch: number): number => {
+    const local = localDateHour(new Date(epoch), timezone);
+    return (
+      Date.parse(`${local.date}T00:00:00.000Z`) +
+      local.hour * 3600000 +
+      local.minute * 60000 +
+      local.second * 1000 +
+      local.millisecond
+    );
+  };
+  const candidates = [
+    ...new Set(
+      [nominal - DAY, nominal, nominal + DAY].map(
+        (epoch) => nominal - (wallMillis(epoch) - epoch),
+      ),
+    ),
+  ].sort((a, b) => a - b);
+  const exact = candidates.find((epoch) => wallMillis(epoch) === nominal);
+  if (exact !== undefined) return new Date(exact);
+  // In a spring-forward gap the later local wall-clock candidate is the first
+  // possible due hour at/after the configured hour; fall-back chooses earlier.
+  const later = candidates
+    .filter((epoch) => wallMillis(epoch) > nominal)
+    .sort((a, b) => wallMillis(a) - wallMillis(b));
+  return new Date(later[0] ?? nominal);
 }

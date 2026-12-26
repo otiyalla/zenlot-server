@@ -139,6 +139,7 @@ describe('WeeklyBehavioralService', () => {
       expect(notify).toHaveBeenCalledWith(USER_ID, {
         reportId: 'report-new',
         topPriority: 'overtrading',
+        sweepAt: NOW,
       });
     });
 

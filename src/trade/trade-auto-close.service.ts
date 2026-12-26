@@ -271,6 +271,7 @@ export class TradeAutoCloseService implements OnModuleInit {
           )
         : null;
 
+    const occurredAt = new Date();
     const settlement = await this.prisma.$transaction(async (tx) => {
       const { accountCurrency } = await lockAccountCurrency(tx, trade.userId);
       const balanceReviewRequired =
@@ -279,7 +280,7 @@ export class TradeAutoCloseService implements OnModuleInit {
       const { count } = await tx.trade.updateMany({
         where: { id: trade.id, status: 'open' },
         data: {
-          closedAt: new Date(),
+          closedAt: occurredAt,
           closedPrice: trigger.price,
           closedReason: trigger.reason,
           closedExchangeRate,
@@ -313,6 +314,8 @@ export class TradeAutoCloseService implements OnModuleInit {
           dailyBreached: true,
           weeklyBreached: true,
           monthlyBreached: true,
+          lastResetLocalDate: true,
+          updatedAt: true,
         },
       });
       return { before, after };
@@ -322,25 +325,16 @@ export class TradeAutoCloseService implements OnModuleInit {
       return;
     }
 
-    const updatedTrade = await this.prisma.trade.findUnique({
-      where: { id: trade.id },
-    });
-    if (!updatedTrade) {
-      this.logger.warn(
-        `Closed trade ${trade.id} no longer exists for notification`,
-      );
-      return;
-    }
-
-    this.quoteGateway.emitTradeClosed(trade.userId, updatedTrade);
-
-    // Push: trade auto-closed (profit/loss). Best-effort — never blocks the close.
+    // The committed event can be recorded even if the trade is deleted before
+    // read-back. Its message stays in the inbox; the missing detail hides its CTA.
+    // Best-effort: no notification failure can block the close.
     void this.notifications.notifyTradeClosed(trade.userId, {
       tradeId: trade.id,
       symbol: trade.symbol,
       pnl: pnl ?? 0,
       accountCurrency: trade.accountCurrency,
       closedReason: trigger.status,
+      occurredAt,
     });
 
     // Push: drawdown circuit breaker(s) this close newly tripped.
@@ -348,8 +342,27 @@ export class TradeAutoCloseService implements OnModuleInit {
       settlement.before,
       settlement.after,
     )) {
-      void this.notifications.notifyDrawdownBreach(trade.userId, period);
+      if (settlement.after) {
+        void this.notifications.notifyDrawdownBreach(
+          trade.userId,
+          period,
+          settlement.after.updatedAt,
+          settlement.after.lastResetLocalDate,
+        );
+      }
     }
+
+    const updatedTrade = await this.prisma.trade.findUnique({
+      where: { id: trade.id },
+    });
+    if (!updatedTrade) {
+      this.logger.warn(
+        `Closed trade ${trade.id} no longer exists for trade history update`,
+      );
+      return;
+    }
+
+    this.quoteGateway.emitTradeClosed(trade.userId, updatedTrade);
 
     // Phase 2 post-trade grading (spec Sections 6 & 7). Runs AFTER the close
     // transaction has committed and is fully best-effort — never affects the

@@ -196,6 +196,8 @@ model user {
   currentEmailVerification     CurrentEmailVerification?
   pushTokens                   pushToken[]
   notificationPreference       notificationPreference?
+  notificationInboxState       notificationInboxState?
+  notificationInboxItems       notificationInboxItem[]
   tradingPlans                 tradingPlan[]
   preTradeChecklists           preTradeChecklist[]
   preTradeEvaluations          preTradeEvaluation[]
@@ -269,6 +271,40 @@ model notificationPreference {
   reminderClaimedAt      DateTime?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
+}
+
+/// Per-user mutation watermark. Consistent read snapshots do not write this
+/// row; the client orders by version then database snapshotAt for expiry.
+model notificationInboxState {
+  userId  String @id
+  user    user   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  version BigInt @default(0)
+}
+
+/// Durable SCRUM-89 inbox. User deletions redact the payload but keep a
+/// deduplication tombstone until the original retention deadline. The
+/// category/eventKey must identify the actual originating event, not a retry.
+model notificationInboxItem {
+  id             String    @id @default(uuid())
+  userId         String
+  user           user      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  category       String
+  eventKey       String
+  urgency        String
+  title          String?
+  body           String?
+  fullText       String?
+  destination    Json?
+  occurredAt     DateTime
+  createdAt      DateTime  @default(now())
+  createdVersion BigInt
+  readAt         DateTime?
+  deletedAt      DateTime?
+
+  @@unique([userId, category, eventKey])
+  @@unique([userId, createdVersion])
+  @@index([userId, deletedAt, readAt, createdAt])
+  @@index([createdAt])
 }
 
 model RefreshToken {

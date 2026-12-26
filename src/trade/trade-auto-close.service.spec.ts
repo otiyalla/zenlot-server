@@ -55,6 +55,7 @@ describe('TradeAutoCloseService', () => {
   const createSubject = (
     trades: OpenTradeFixture[] = [openTrade],
     accountCurrency = trades[0]?.accountCurrency ?? 'USD',
+    drawdownFindUnique?: jest.Mock,
   ) => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const prisma = {
@@ -82,11 +83,13 @@ describe('TradeAutoCloseService', () => {
           // The auto-close path snapshots breach flags before/after settlement
           // to detect newly tripped circuit breakers for a drawdown push.
           drawdownState: {
-            findUnique: jest.fn().mockResolvedValue({
-              dailyBreached: false,
-              weeklyBreached: false,
-              monthlyBreached: false,
-            }),
+            findUnique:
+              drawdownFindUnique ??
+              jest.fn().mockResolvedValue({
+                dailyBreached: false,
+                weeklyBreached: false,
+                monthlyBreached: false,
+              }),
           },
         }),
       ),
@@ -314,6 +317,57 @@ describe('TradeAutoCloseService', () => {
     await service.scanOpenTrades();
 
     expect(prisma.trade.findUnique).not.toHaveBeenCalled();
+    expect(gateway.emitTradeClosed).not.toHaveBeenCalled();
+  });
+
+  it('timestamps an automatic drawdown breach from the persisted settlement, not the close time', async () => {
+    const settlementAt = new Date('2026-12-09T12:00:05Z');
+    const drawdownFindUnique = jest
+      .fn()
+      .mockResolvedValueOnce({
+        dailyBreached: false,
+        weeklyBreached: false,
+        monthlyBreached: false,
+      })
+      .mockResolvedValueOnce({
+        dailyBreached: true,
+        weeklyBreached: false,
+        monthlyBreached: false,
+        lastResetLocalDate: '2026-12-09',
+        updatedAt: settlementAt,
+      });
+    const { service, quoteService, notifications } = createSubject(
+      [openTrade],
+      'USD',
+      drawdownFindUnique,
+    );
+    quoteService.fxRate.mockResolvedValue({ price: 1.09 });
+    await service.scanOpenTrades();
+    expect(notifications.notifyDrawdownBreach).toHaveBeenCalledWith(
+      'user-1',
+      'daily',
+      settlementAt,
+      '2026-12-09',
+    );
+    expect(notifications.notifyTradeClosed).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ occurredAt: expect.any(Date) }),
+    );
+  });
+
+  it('records a committed closure even if the trade disappears before readback', async () => {
+    const { prisma, quoteService, service, notifications, gateway } =
+      createSubject();
+    quoteService.fxRate.mockResolvedValue({ price: 1.11 });
+    prisma.trade.findUnique.mockResolvedValueOnce(null as never);
+    await service.scanOpenTrades();
+    expect(notifications.notifyTradeClosed).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        tradeId: 'trade-1',
+        occurredAt: expect.any(Date),
+      }),
+    );
     expect(gateway.emitTradeClosed).not.toHaveBeenCalled();
   });
 

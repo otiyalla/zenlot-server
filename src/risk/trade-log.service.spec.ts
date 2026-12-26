@@ -57,6 +57,7 @@ function makeService(opts: {
   findFirst?: jest.Mock;
   resolveExchangeRate?: jest.Mock;
   settleRealizedPnL?: jest.Mock;
+  drawdownFindUnique?: jest.Mock;
   applyBalanceDelta?: jest.Mock;
   txUpdate?: jest.Mock;
   txUpdateMany?: jest.Mock;
@@ -119,11 +120,13 @@ function makeService(opts: {
     riskProfile: { update: profileUpdate, findUnique: profileFindUnique },
     // closeTrade snapshots breach flags before/after settlement for a drawdown push.
     drawdownState: {
-      findUnique: jest.fn().mockResolvedValue({
-        dailyBreached: false,
-        weeklyBreached: false,
-        monthlyBreached: false,
-      }),
+      findUnique:
+        opts.drawdownFindUnique ??
+        jest.fn().mockResolvedValue({
+          dailyBreached: false,
+          weeklyBreached: false,
+          monthlyBreached: false,
+        }),
     },
   };
   const tradeUpdate =
@@ -235,6 +238,7 @@ function makeService(opts: {
     calculateActiveTrade,
     validateActiveTradeGeometry,
     emitTradeClosed,
+    notifications,
   };
 }
 
@@ -643,6 +647,50 @@ describe('TradeLogService.settleManualClose', () => {
     takeProfit: { value: 1.11 },
     status: 'open',
   } as any;
+
+  it.each([
+    ['backdated', new Date('2026-06-01T10:00:00Z')],
+    ['future-dated', new Date('2027-06-01T10:00:00Z')],
+  ])(
+    'timestamps a current drawdown breach at settlement even when the trade is %s',
+    async (_label, closedAt) => {
+      const settlementAt = new Date('2026-12-26T05:00:00Z');
+      const drawdownFindUnique = jest
+        .fn()
+        .mockResolvedValueOnce({
+          dailyBreached: false,
+          weeklyBreached: false,
+          monthlyBreached: false,
+        })
+        .mockResolvedValueOnce({
+          dailyBreached: true,
+          weeklyBreached: false,
+          monthlyBreached: false,
+          lastResetLocalDate: '2026-12-25',
+          updatedAt: settlementAt,
+        });
+      const { service, notifications, settleRealizedPnL } = makeService({
+        drawdownFindUnique,
+      });
+      const result = await service.settleManualClose(
+        'u1',
+        openTrade,
+        { status: 'closed_in_loss', closedAt } as any,
+        1.09,
+      );
+      // The trader's historical timestamp remains the History timestamp; it
+      // must not age out the notification or be rejected by its future guard.
+      expect(result.closedAt).toBe(closedAt);
+      expect(settleRealizedPnL).toHaveBeenCalledTimes(1);
+      expect(notifications.notifyDrawdownBreach).toHaveBeenCalledTimes(1);
+      expect(notifications.notifyDrawdownBreach).toHaveBeenCalledWith(
+        'u1',
+        'daily',
+        settlementAt,
+        '2026-12-25',
+      );
+    },
+  );
 
   it('settles exactly once after a successful atomic claim', async () => {
     const txUpdateMany = jest.fn().mockResolvedValue({ count: 1 });

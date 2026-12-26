@@ -67,19 +67,29 @@ export class CoachingProcessor extends WorkerHost {
       where: { id: governanceLogId },
       data: { aiCoaching: coaching },
     });
-    this.quoteGateway.emitCoachingReady(userId, {
-      governanceLogId,
-      tradeId,
-      coaching,
-    });
-
-    // Push: coaching ready. The WebSocket emit above only reaches a foreground
-    // device; this delivers when the app is backgrounded/closed. Best-effort.
-    void this.notifications.notifyCoachingReady(userId, {
+    // Resolve the durable record first, then emit the legacy event before any
+    // Expo token lookup/send/receipt. Older clients receive coaching promptly;
+    // newer clients use its ID to avoid the duplicate legacy toast.
+    await this.notifications.notifyCoachingReady(userId, {
       tradeId,
       governanceLogId,
       symbol: calculation.symbol,
       coaching,
+      // BullMQ's original job timestamp is unchanged across retries.
+      occurredAt: new Date(job.timestamp),
+      onOutcome: (outcome) => {
+        this.quoteGateway.emitCoachingReady(userId, {
+          governanceLogId,
+          tradeId,
+          coaching,
+          ...(outcome.notificationId
+            ? { notificationId: outcome.notificationId }
+            : {}),
+          ...(outcome.categoryDisabled
+            ? { notificationCategoryDisabled: true }
+            : {}),
+        });
+      },
     });
   }
 }
