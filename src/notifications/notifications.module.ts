@@ -1,6 +1,12 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { NotificationsController } from './notifications.controller';
+import { NotificationInboxController } from './notification-inbox.controller';
+import { NotificationInboxService } from './notification-inbox.service';
+import {
+  NOTIFICATION_INBOX_RETENTION_QUEUE,
+  NotificationInboxRetentionProcessor,
+} from './notification-inbox-retention.processor';
 import { NotificationsService } from './notifications.service';
 import { ExpoPushService } from './expo-push.service';
 import { PushTokenService } from './push-token.service';
@@ -20,8 +26,13 @@ import {
  * scheduled reminders) can inject NotificationsService.
  */
 @Module({
-  imports: [BullModule.registerQueue({ name: JOURNAL_REMINDER_QUEUE })],
-  controllers: [NotificationsController],
+  imports: [
+    BullModule.registerQueue(
+      { name: JOURNAL_REMINDER_QUEUE },
+      { name: NOTIFICATION_INBOX_RETENTION_QUEUE },
+    ),
+  ],
+  controllers: [NotificationsController, NotificationInboxController],
   providers: [
     NotificationsService,
     ExpoPushService,
@@ -29,7 +40,9 @@ import {
     NotificationPreferenceService,
     JournalReminderService,
     JournalReminderProcessor,
+    NotificationInboxService,
+    NotificationInboxRetentionProcessor,
   ],
-  exports: [NotificationsService],
+  exports: [NotificationsService, NotificationInboxService],
 })
 export class NotificationsModule {}
