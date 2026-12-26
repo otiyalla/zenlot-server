@@ -1381,6 +1381,7 @@ describe('JournalReminderService batch processing', () => {
         localDate: '2026-06-23',
         occurredAt: new Date('2026-06-23T20:00:00Z'),
         claimedAt: now,
+        onRecorded: expect.any(Function),
       },
       {
         db: prisma,

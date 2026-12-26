@@ -49,9 +49,10 @@ export interface JournalReminderEvent {
   localDate: string;
   occurredAt: Date;
   claimedAt: Date;
+  onRecorded?: () => Promise<void>;
 }
 
-type DispatchResult = {
+export type DispatchResult = {
   recorded: boolean;
   notificationId?: string;
   categoryDisabled?: boolean;
@@ -61,6 +62,8 @@ type EventIdentity = {
   occurredAt: Date;
   fullText?: string;
   reminderClaim?: { localDate: string; claimedAt: Date };
+  onRecorded?: () => Promise<void>;
+  onOutcome?: (outcome: DispatchResult) => void;
 };
 
 @Injectable()
@@ -109,6 +112,7 @@ export class NotificationsService {
       symbol?: string;
       coaching?: string;
       occurredAt: Date;
+      onOutcome?: (outcome: DispatchResult) => void;
     },
   ): Promise<DispatchResult> {
     return this.dispatch(
@@ -117,6 +121,7 @@ export class NotificationsService {
         eventKey: params.governanceLogId,
         occurredAt: params.occurredAt,
         fullText: params.coaching,
+        onOutcome: params.onOutcome,
       },
       (locale) =>
         buildCoachingReadyContent(params.symbol, params.coaching, locale, {
@@ -185,6 +190,7 @@ export class NotificationsService {
       {
         eventKey: event.localDate,
         occurredAt: event.occurredAt,
+        onRecorded: event.onRecorded,
         reminderClaim: {
           localDate: event.localDate,
           claimedAt: event.claimedAt,
@@ -245,6 +251,19 @@ export class NotificationsService {
     preloaded?: PreloadedRecipient,
   ): Promise<DispatchResult> {
     let outcome: DispatchResult = { recorded: false };
+    let signalled = false;
+    // Legacy coaching clients require the saved notification ID if available,
+    // but their socket update must not wait for Expo transport. Even if record
+    // fails or the category is muted, release the appropriate legacy event.
+    const signalOutcome = () => {
+      if (signalled) return;
+      signalled = true;
+      try {
+        event.onOutcome?.(outcome);
+      } catch {
+        this.logger.warn('Notification source live event failed');
+      }
+    };
     try {
       const db = preloaded?.db ?? this.background ?? this.prisma;
       const user =
@@ -288,16 +307,23 @@ export class NotificationsService {
         'notificationInbox.record',
       );
       if (record.status === 'duplicate') {
-        return {
+        outcome = {
           recorded: true,
           notificationId: record.notificationId ?? undefined,
         };
+        await this.completeSourceRecord(event);
+        return outcome;
       }
       if (record.status === 'category_disabled') {
-        return { recorded: false, categoryDisabled: true };
+        outcome = { recorded: false, categoryDisabled: true };
+        return outcome;
       }
       if (!record.created || !record.notificationId) return outcome;
       outcome = { recorded: true, notificationId: record.notificationId };
+      signalOutcome();
+      // Complete the owning reminder's lease before any push token lookup,
+      // Expo network/receipt work or token bookkeeping.
+      await this.completeSourceRecord(event);
 
       const pref =
         record.preference ??
@@ -379,6 +405,20 @@ export class NotificationsService {
         },
       });
       return outcome;
+    } finally {
+      signalOutcome();
+    }
+  }
+
+  private async completeSourceRecord(event: EventIdentity): Promise<void> {
+    try {
+      await event.onRecorded?.();
+    } catch {
+      // The durable notification is already committed. Do not turn its source
+      // acknowledgement failure into record failure or block best-effort push.
+      // The reminder caller can reattempt the owned completion and a later
+      // sweep will see the same notification ID without sending again.
+      this.logger.warn('Notification source completion failed after recording');
     }
   }
 }

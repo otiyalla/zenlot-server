@@ -317,6 +317,22 @@ describe('TradeAutoCloseService', () => {
     expect(gateway.emitTradeClosed).not.toHaveBeenCalled();
   });
 
+  it('records a committed closure even if the trade disappears before readback', async () => {
+    const { prisma, quoteService, service, notifications, gateway } =
+      createSubject();
+    quoteService.fxRate.mockResolvedValue({ price: 1.11 });
+    prisma.trade.findUnique.mockResolvedValueOnce(null as never);
+    await service.scanOpenTrades();
+    expect(notifications.notifyTradeClosed).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        tradeId: 'trade-1',
+        occurredAt: expect.any(Date),
+      }),
+    );
+    expect(gateway.emitTradeClosed).not.toHaveBeenCalled();
+  });
+
   it('stores the current closing exchange rate when one is available', async () => {
     const { prisma, quoteService, service } = createSubject([
       { ...openTrade, accountCurrency: 'CAD' },

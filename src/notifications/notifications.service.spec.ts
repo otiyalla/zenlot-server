@@ -372,4 +372,87 @@ describe('durable notification producer semantics', () => {
       'week:2026-06-21',
     ]);
   });
+
+  it('acknowledges the durable reminder before any token lookup or push, including a duplicate', async () => {
+    const { service, record, getEnabledTokens, send } = setup({
+      allowed: true,
+    });
+    const onRecorded = jest.fn().mockResolvedValue(undefined);
+    expect(
+      await service.notifyJournalReminder('u1', { ...reminder, onRecorded }),
+    ).toBe(true);
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      onRecorded.mock.invocationCallOrder[0],
+    );
+    expect(onRecorded.mock.invocationCallOrder[0]).toBeLessThan(
+      getEnabledTokens.mock.invocationCallOrder[0],
+    );
+    expect(onRecorded.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0],
+    );
+    record.mockResolvedValueOnce({
+      created: false,
+      status: 'duplicate',
+      notificationId: pushId,
+    });
+    expect(
+      await service.notifyJournalReminder('u1', { ...reminder, onRecorded }),
+    ).toBe(true);
+    expect(onRecorded).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases coaching readiness with its ID before token lookup and Expo, exactly once', async () => {
+    const { service, record, getEnabledTokens, send } = setup({
+      allowed: true,
+    });
+    const onOutcome = jest.fn();
+    await service.notifyCoachingReady('u1', {
+      tradeId: 'trade',
+      governanceLogId: 'log',
+      coaching: 'A coaching message',
+      occurredAt: WHEN,
+      onOutcome,
+    });
+    expect(onOutcome).toHaveBeenCalledTimes(1);
+    expect(onOutcome).toHaveBeenCalledWith({
+      recorded: true,
+      notificationId: pushId,
+    });
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      onOutcome.mock.invocationCallOrder[0],
+    );
+    expect(onOutcome.mock.invocationCallOrder[0]).toBeLessThan(
+      getEnabledTokens.mock.invocationCallOrder[0],
+    );
+    expect(onOutcome.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('retains the legacy coaching update on safe fallback and labels a muted category', async () => {
+    const { service, record, send } = setup({ allowed: true });
+    const onOutcome = jest.fn();
+    const params = {
+      tradeId: 'trade',
+      governanceLogId: 'log',
+      coaching: 'Saved coaching',
+      occurredAt: WHEN,
+      onOutcome,
+    };
+    record.mockRejectedValueOnce(new Error('DB failed'));
+    await service.notifyCoachingReady('u1', params);
+    expect(onOutcome).toHaveBeenLastCalledWith({ recorded: false });
+    record.mockResolvedValueOnce({
+      created: false,
+      status: 'category_disabled',
+    });
+    await service.notifyCoachingReady('u1', params);
+    expect(onOutcome).toHaveBeenLastCalledWith({
+      recorded: false,
+      categoryDisabled: true,
+    });
+    expect(onOutcome).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
 });

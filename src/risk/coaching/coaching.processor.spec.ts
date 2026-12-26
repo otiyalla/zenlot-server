@@ -3,7 +3,10 @@ import { CoachingProcessor, CoachingJobData } from './coaching.processor';
 import { CoachingService } from './coaching.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QuoteGateway } from '../../quote/quote.gateway';
-import { NotificationsService } from '../../notifications/notifications.service';
+import {
+  NotificationsService,
+  DispatchResult,
+} from '../../notifications/notifications.service';
 
 const jobData: CoachingJobData = {
   governanceLogId: 'g1',
@@ -19,9 +22,16 @@ function make(coachingResult: string | null) {
   const generateCoaching = jest.fn().mockResolvedValue(coachingResult);
   const update = jest.fn().mockResolvedValue({});
   const emitCoachingReady = jest.fn();
-  const notifyCoachingReady = jest
-    .fn()
-    .mockResolvedValue({ recorded: true, notificationId: 'inbox-id' });
+  const notifyCoachingReady = jest.fn(
+    (
+      _userId: string,
+      params: { onOutcome: (outcome: DispatchResult) => void },
+    ) => {
+      const outcome = { recorded: true, notificationId: 'inbox-id' };
+      params.onOutcome(outcome);
+      return Promise.resolve(outcome);
+    },
+  );
 
   const processor = new CoachingProcessor(
     { generateCoaching } as unknown as CoachingService,

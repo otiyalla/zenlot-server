@@ -712,4 +712,28 @@ integration('notification inbox (disposable PostgreSQL)', () => {
       (await inbox.get(userId, otherItem.id)).item.destinationAvailable,
     ).toBe(false);
   });
+
+  it('persists actual journal completion before sending through Expo', async () => {
+    const userId = await makeUser();
+    const now = new Date();
+    const due = localDateHour(now, 'UTC');
+    await db.notificationPreference.create({
+      data: {
+        userId,
+        reminderHour: due.hour,
+        journalRemindersEnabledAt: new Date(Date.now() - 2 * 86400000),
+      },
+    });
+    const { notifications, send } = realDispatch();
+    let completedAtSend: string | null | undefined;
+    send.mockImplementation(async () => {
+      completedAtSend = (
+        await db.notificationPreference.findUniqueOrThrow({ where: { userId } })
+      ).lastReminderLocalDate;
+      return { sentTokens: ['fixture-token'], invalidTokens: [] };
+    });
+    await new JournalReminderService(db, notifications).sendDueReminders(now);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(completedAtSend).toBe(due.date);
+  }, 30000);
 });

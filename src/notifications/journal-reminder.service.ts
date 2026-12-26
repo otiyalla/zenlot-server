@@ -189,6 +189,17 @@ export class JournalReminderService {
       if (claim.count === 0) return;
 
       let recorded: boolean;
+      let completed = false;
+      const complete = async () => {
+        await this.completeOwnedClaim(
+          pref.userId,
+          dueDate,
+          claimedAt,
+          timezone,
+          new Date(),
+        );
+        completed = true;
+      };
       try {
         recorded = await this.notifications.notifyJournalReminder(
           pref.userId,
@@ -200,6 +211,7 @@ export class JournalReminderService {
               timezone,
             ),
             claimedAt,
+            onRecorded: complete,
           },
           {
             db: this.prisma,
@@ -220,13 +232,10 @@ export class JournalReminderService {
       // Complete or release only the lease owned by this attempt, so a slow
       // worker cannot overwrite a replacement lease after its own expires.
       if (recorded) {
-        await this.completeOwnedClaim(
-          pref.userId,
-          dueDate,
-          claimedAt,
-          timezone,
-          new Date(),
-        );
+        // Production dispatch completes immediately after record commit, not
+        // after Expo. If that source acknowledgement failed, retry it now;
+        // duplicate detection protects a later sweep from sending again.
+        if (!completed) await complete();
       } else {
         const release = await withTransientRetry(() =>
           this.prisma.notificationPreference.updateMany({

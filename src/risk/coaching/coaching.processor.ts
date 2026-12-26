@@ -67,26 +67,29 @@ export class CoachingProcessor extends WorkerHost {
       where: { id: governanceLogId },
       data: { aiCoaching: coaching },
     });
-    // Resolve the durable record first. Older apps still see the existing
-    // coaching event; newer ones use its ID to avoid the legacy toast.
-    const outcome = await this.notifications.notifyCoachingReady(userId, {
+    // Resolve the durable record first, then emit the legacy event before any
+    // Expo token lookup/send/receipt. Older clients receive coaching promptly;
+    // newer clients use its ID to avoid the duplicate legacy toast.
+    await this.notifications.notifyCoachingReady(userId, {
       tradeId,
       governanceLogId,
       symbol: calculation.symbol,
       coaching,
       // BullMQ's original job timestamp is unchanged across retries.
       occurredAt: new Date(job.timestamp),
-    });
-    this.quoteGateway.emitCoachingReady(userId, {
-      governanceLogId,
-      tradeId,
-      coaching,
-      ...(outcome?.notificationId
-        ? { notificationId: outcome.notificationId }
-        : {}),
-      ...(outcome?.categoryDisabled
-        ? { notificationCategoryDisabled: true }
-        : {}),
+      onOutcome: (outcome) => {
+        this.quoteGateway.emitCoachingReady(userId, {
+          governanceLogId,
+          tradeId,
+          coaching,
+          ...(outcome.notificationId
+            ? { notificationId: outcome.notificationId }
+            : {}),
+          ...(outcome.categoryDisabled
+            ? { notificationCategoryDisabled: true }
+            : {}),
+        });
+      },
     });
   }
 }

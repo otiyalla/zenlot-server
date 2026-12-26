@@ -324,26 +324,16 @@ export class TradeAutoCloseService implements OnModuleInit {
       return;
     }
 
-    const updatedTrade = await this.prisma.trade.findUnique({
-      where: { id: trade.id },
-    });
-    if (!updatedTrade) {
-      this.logger.warn(
-        `Closed trade ${trade.id} no longer exists for notification`,
-      );
-      return;
-    }
-
-    this.quoteGateway.emitTradeClosed(trade.userId, updatedTrade);
-
-    // Push: trade auto-closed (profit/loss). Best-effort — never blocks the close.
+    // The committed event can be recorded even if the trade is deleted before
+    // read-back. Its message stays in the inbox; the missing detail hides its CTA.
+    // Best-effort: no notification failure can block the close.
     void this.notifications.notifyTradeClosed(trade.userId, {
       tradeId: trade.id,
       symbol: trade.symbol,
       pnl: pnl ?? 0,
       accountCurrency: trade.accountCurrency,
       closedReason: trigger.status,
-      occurredAt: updatedTrade.closedAt ?? occurredAt,
+      occurredAt,
     });
 
     // Push: drawdown circuit breaker(s) this close newly tripped.
@@ -355,11 +345,23 @@ export class TradeAutoCloseService implements OnModuleInit {
         void this.notifications.notifyDrawdownBreach(
           trade.userId,
           period,
-          updatedTrade.closedAt ?? occurredAt,
+          occurredAt,
           settlement.after.lastResetLocalDate,
         );
       }
     }
+
+    const updatedTrade = await this.prisma.trade.findUnique({
+      where: { id: trade.id },
+    });
+    if (!updatedTrade) {
+      this.logger.warn(
+        `Closed trade ${trade.id} no longer exists for trade history update`,
+      );
+      return;
+    }
+
+    this.quoteGateway.emitTradeClosed(trade.userId, updatedTrade);
 
     // Phase 2 post-trade grading (spec Sections 6 & 7). Runs AFTER the close
     // transaction has committed and is fully best-effort — never affects the
