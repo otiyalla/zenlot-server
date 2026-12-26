@@ -2,14 +2,19 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   Prisma,
+  PrismaClient,
   notificationPreference,
 } from '../../prisma/generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationInboxLiveService } from './notification-inbox-live.service';
+import { isWithinQuietHours } from './notification-preference.service';
 import {
   CATEGORY_PREFERENCE_KEY,
+  NotificationCategory,
   NotificationContent,
 } from './notification.types';
 
@@ -85,11 +90,18 @@ export interface InboxRecordInput {
   /** Already localized title, body and destination data. */
   content: NotificationContent;
   fullText?: string;
+  timezone?: string | null;
+  /** Reminders own a persisted date lease; a stale worker must not create a
+   * brand-new record after a category disable/re-enable replaced that lease. */
+  reminderClaim?: { localDate: string; claimedAt: Date };
 }
 
 @Injectable()
 export class NotificationInboxService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly live?: NotificationInboxLiveService,
+  ) {}
 
   // Read snapshots are genuinely read-only (no state row creation or version
   // increment when polling the bell). Repeatable read pins state, items and
@@ -120,8 +132,9 @@ export class NotificationInboxService {
   private async withWriteSnapshot<T>(
     userId: string,
     fn: (tx: Tx, snapshot: Snapshot) => Promise<T>,
+    db: PrismaClient = this.prisma,
   ): Promise<T> {
-    return this.prisma.$transaction(async (tx) => {
+    return db.$transaction(async (tx) => {
       const [snapshot] = await tx.$queryRaw<Snapshot[]>`
         INSERT INTO "notificationInboxState" ("userId", "version")
         VALUES (${userId}, 1)
@@ -188,7 +201,80 @@ export class NotificationInboxService {
       select: detailSelect,
     });
     if (!item) throw new NotFoundException('Notification not found');
-    return toItem(item);
+    return {
+      ...toItem(item),
+      destinationAvailable: await this.destinationAvailable(tx, userId, item),
+    };
+  }
+
+  /** Message text remains available after its related entity is deleted.
+   * Validate exact owned destinations only when fetching a detail, not on
+   * every paginated list or unread-count request. */
+  private async destinationAvailable(
+    tx: Tx,
+    userId: string,
+    item: InboxRow,
+  ): Promise<boolean> {
+    const destination = item.destination;
+    if (
+      !destination ||
+      typeof destination !== 'object' ||
+      Array.isArray(destination)
+    )
+      return false;
+    const tradeId =
+      typeof destination.tradeId === 'string' && destination.tradeId
+        ? destination.tradeId
+        : null;
+    const governanceLogId =
+      typeof destination.governanceLogId === 'string' &&
+      destination.governanceLogId
+        ? destination.governanceLogId
+        : null;
+    const reportId =
+      typeof destination.reportId === 'string' && destination.reportId
+        ? destination.reportId
+        : null;
+    switch (item.category) {
+      case String(NotificationCategory.TradeClosed):
+        return (
+          !!tradeId &&
+          !!(await tx.trade.findFirst({
+            where: { id: tradeId, userId },
+            select: { id: true },
+          }))
+        );
+      case String(NotificationCategory.CoachingReady):
+      case String(NotificationCategory.GovernanceAlert):
+        if (
+          !governanceLogId ||
+          !(await tx.governanceLog.findFirst({
+            where: { id: governanceLogId, userId },
+            select: { id: true },
+          }))
+        )
+          return false;
+        return (
+          !tradeId ||
+          !!(await tx.trade.findFirst({
+            where: { id: tradeId, userId },
+            select: { id: true },
+          }))
+        );
+      case String(NotificationCategory.BehavioralReport):
+        return (
+          !!reportId &&
+          !!(await tx.behavioralReport.findFirst({
+            where: { id: reportId, userId },
+            select: { id: true },
+          }))
+        );
+      case String(NotificationCategory.DrawdownAlert):
+      case String(NotificationCategory.JournalReminder):
+        return true; // destination is the general screen, not an entity ID.
+      default:
+        return false;
+    }
   }
 
   async get(userId: string, id: string) {
@@ -199,49 +285,79 @@ export class NotificationInboxService {
   }
 
   async markRead(userId: string, id: string) {
-    return this.withWriteSnapshot(userId, async (tx, snapshot) => {
-      await tx.notificationInboxItem.updateMany({
-        where: { ...liveWhere(userId, snapshot.now), id, readAt: null },
-        data: { readAt: snapshot.now },
-      });
-      return {
-        item: await this.findItem(tx, userId, id, snapshot),
-        ...(await this.counts(tx, userId, snapshot)),
-      };
+    const result = await this.withWriteSnapshot(
+      userId,
+      async (tx, snapshot) => {
+        await tx.notificationInboxItem.updateMany({
+          where: { ...liveWhere(userId, snapshot.now), id, readAt: null },
+          data: { readAt: snapshot.now },
+        });
+        return {
+          item: await this.findItem(tx, userId, id, snapshot),
+          ...(await this.counts(tx, userId, snapshot)),
+        };
+      },
+    );
+    this.live?.publish(userId, {
+      change: 'updated',
+      notificationId: id,
+      version: result.version,
+      snapshotAt: result.snapshotAt,
     });
+    return result;
   }
 
   async deleteOne(userId: string, id: string) {
-    return this.withWriteSnapshot(userId, async (tx, snapshot) => {
-      const result = await tx.notificationInboxItem.updateMany({
-        where: { ...liveWhere(userId, snapshot.now), id },
-        data: redact(snapshot.now),
-      });
-      if (!result.count) throw new NotFoundException('Notification not found');
-      return { deleted: true, ...(await this.counts(tx, userId, snapshot)) };
+    const result = await this.withWriteSnapshot(
+      userId,
+      async (tx, snapshot) => {
+        const result = await tx.notificationInboxItem.updateMany({
+          where: { ...liveWhere(userId, snapshot.now), id },
+          data: redact(snapshot.now),
+        });
+        if (!result.count)
+          throw new NotFoundException('Notification not found');
+        return { deleted: true, ...(await this.counts(tx, userId, snapshot)) };
+      },
+    );
+    this.live?.publish(userId, {
+      change: 'updated',
+      notificationId: id,
+      version: result.version,
+      snapshotAt: result.snapshotAt,
     });
+    return result;
   }
 
   private async bulk(userId: string, throughVersion: string, clear: boolean) {
     const boundary = parseVersion(throughVersion);
-    return this.withWriteSnapshot(userId, async (tx, snapshot) => {
-      // Accept only a version already emitted by this inbox. Later arrivals
-      // always have a higher createdVersion, even across processes/devices.
-      if (boundary >= snapshot.version)
-        throw new BadRequestException('Inbox snapshot is not current');
-      const result = await tx.notificationInboxItem.updateMany({
-        where: {
-          ...liveWhere(userId, snapshot.now),
-          createdVersion: { lte: boundary },
-          ...(!clear ? { readAt: null } : {}),
-        },
-        data: clear ? redact(snapshot.now) : { readAt: snapshot.now },
-      });
-      return {
-        affected: result.count,
-        ...(await this.counts(tx, userId, snapshot)),
-      };
+    const response = await this.withWriteSnapshot(
+      userId,
+      async (tx, snapshot) => {
+        // Accept only a version already emitted by this inbox. Later arrivals
+        // always have a higher createdVersion, even across processes/devices.
+        if (boundary >= snapshot.version)
+          throw new BadRequestException('Inbox snapshot is not current');
+        const result = await tx.notificationInboxItem.updateMany({
+          where: {
+            ...liveWhere(userId, snapshot.now),
+            createdVersion: { lte: boundary },
+            ...(!clear ? { readAt: null } : {}),
+          },
+          data: clear ? redact(snapshot.now) : { readAt: snapshot.now },
+        });
+        return {
+          affected: result.count,
+          ...(await this.counts(tx, userId, snapshot)),
+        };
+      },
+    );
+    this.live?.publish(userId, {
+      change: 'updated',
+      version: response.version,
+      snapshotAt: response.snapshotAt,
     });
+    return response;
   }
 
   markAllRead(userId: string, throughVersion: string) {
@@ -257,7 +373,11 @@ export class NotificationInboxService {
    * against current preferences, independently of phone-alert settings. Only
    * a newly created record may trigger a push/live notice after commit.
    */
-  async record(userId: string, input: InboxRecordInput) {
+  async record(
+    userId: string,
+    input: InboxRecordInput,
+    db: PrismaClient = this.prisma,
+  ) {
     const { eventKey, occurredAt, content } = input;
     if (
       !eventKey.trim() ||
@@ -266,80 +386,138 @@ export class NotificationInboxService {
     ) {
       throw new BadRequestException('Invalid notification event identity');
     }
-    return this.withWriteSnapshot(userId, async (tx, snapshot) => {
-      if (occurredAt.getTime() > snapshot.now.getTime()) {
-        throw new BadRequestException(
-          'Notification occurrence is in the future',
-        );
-      }
-      // A retry after 60-day tombstone cleanup must not recreate an old event.
-      if (
-        occurredAt.getTime() <=
-        snapshot.now.getTime() - NOTIFICATION_RETENTION_MS
-      ) {
-        return {
-          created: false,
-          status: 'expired' as const,
-          item: null,
-          ...(await this.counts(tx, userId, snapshot)),
-        };
-      }
-      const existing = await tx.notificationInboxItem.findUnique({
-        where: {
-          userId_category_eventKey: {
-            userId,
-            category: content.category,
-            eventKey,
+    const result = await this.withWriteSnapshot(
+      userId,
+      async (tx, snapshot) => {
+        if (occurredAt.getTime() > snapshot.now.getTime() + 30_000) {
+          throw new BadRequestException(
+            'Notification occurrence is in the future',
+          );
+        }
+        // Allow only bounded clock skew between trusted producers and Postgres.
+        // A retry after 60-day tombstone cleanup must not recreate an old event.
+        if (
+          occurredAt.getTime() <=
+          snapshot.now.getTime() - NOTIFICATION_RETENTION_MS
+        ) {
+          return {
+            created: false,
+            status: 'expired' as const,
+            notificationId: null,
+            preference: null,
+            allowHaptic: false,
+            item: null,
+            ...(await this.counts(tx, userId, snapshot)),
+          };
+        }
+        const existing = await tx.notificationInboxItem.findUnique({
+          where: {
+            userId_category_eventKey: {
+              userId,
+              category: content.category,
+              eventKey,
+            },
           },
-        },
-        select: { id: true },
-      });
-      if (existing) {
+          select: { id: true },
+        });
+        if (existing) {
+          return {
+            created: false,
+            status: 'duplicate' as const,
+            notificationId: existing.id,
+            preference: null,
+            allowHaptic: false,
+            item: null,
+            ...(await this.counts(tx, userId, snapshot)),
+          };
+        }
+        // The master switch, quiet hours and device availability are deliberately
+        // not consulted. A missing preferences row has the existing all-on defaults.
+        // The lock serializes recording against a simultaneous category/push
+        // preference update. For scheduled reminders it also protects the lease.
+        await tx.$queryRaw`SELECT "userId" FROM "notificationPreference" WHERE "userId" = ${userId} FOR UPDATE`;
+        const pref = await tx.notificationPreference.findUnique({
+          where: { userId },
+        });
+        const key = CATEGORY_PREFERENCE_KEY[
+          content.category
+        ] as keyof notificationPreference;
+        if (pref?.[key] === false) {
+          return {
+            created: false,
+            status: 'category_disabled' as const,
+            notificationId: null,
+            preference: null,
+            allowHaptic: false,
+            item: null,
+            ...(await this.counts(tx, userId, snapshot)),
+          };
+        }
+        if (
+          input.reminderClaim &&
+          (pref?.reminderClaimLocalDate !== input.reminderClaim.localDate ||
+            pref.reminderClaimedAt?.getTime() !==
+              input.reminderClaim.claimedAt.getTime())
+        ) {
+          return {
+            created: false,
+            status: 'claim_changed' as const,
+            notificationId: null,
+            preference: null,
+            allowHaptic: false,
+            item: null,
+            ...(await this.counts(tx, userId, snapshot)),
+          };
+        }
+        const allowHaptic =
+          pref?.pushEnabled !== false &&
+          !isWithinQuietHours(
+            pref?.quietHoursStart ?? null,
+            pref?.quietHoursEnd ?? null,
+            input.timezone,
+            snapshot.now,
+          );
+        const item = await tx.notificationInboxItem.create({
+          data: {
+            userId,
+            eventKey,
+            category: content.category,
+            urgency: content.urgency,
+            title: content.title,
+            body: content.body,
+            fullText: input.fullText,
+            destination: content.data,
+            occurredAt,
+            createdAt: snapshot.now,
+            createdVersion: snapshot.version,
+          },
+          select: detailSelect,
+        });
         return {
-          created: false,
-          status: 'duplicate' as const,
-          item: null,
+          created: true,
+          status: 'created' as const,
+          notificationId: item.id,
+          preference: pref,
+          allowHaptic,
+          item: toItem(item),
           ...(await this.counts(tx, userId, snapshot)),
         };
-      }
-      // The master switch, quiet hours and device availability are deliberately
-      // not consulted. A missing preferences row has the existing all-on defaults.
-      const pref = await tx.notificationPreference.findUnique({
-        where: { userId },
+      },
+      db,
+    );
+    if (result.created && result.item) {
+      this.live?.publish(userId, {
+        change: 'created',
+        notificationId: result.item.id,
+        category: result.item.category,
+        urgency: result.item.urgency,
+        title: content.title,
+        body: content.body,
+        allowHaptic: result.allowHaptic,
+        version: result.version,
+        snapshotAt: result.snapshotAt,
       });
-      const key = CATEGORY_PREFERENCE_KEY[
-        content.category
-      ] as keyof notificationPreference;
-      if (pref?.[key] === false) {
-        return {
-          created: false,
-          status: 'category_disabled' as const,
-          item: null,
-          ...(await this.counts(tx, userId, snapshot)),
-        };
-      }
-      const item = await tx.notificationInboxItem.create({
-        data: {
-          userId,
-          eventKey,
-          category: content.category,
-          urgency: content.urgency,
-          title: content.title,
-          body: content.body,
-          fullText: input.fullText,
-          destination: content.data,
-          occurredAt,
-          createdAt: snapshot.now,
-          createdVersion: snapshot.version,
-        },
-        select: detailSelect,
-      });
-      return {
-        created: true,
-        status: 'created' as const,
-        item: toItem(item),
-        ...(await this.counts(tx, userId, snapshot)),
-      };
-    });
+    }
+    return result;
   }
 }

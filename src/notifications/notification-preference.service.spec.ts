@@ -435,8 +435,7 @@ describe('NotificationPreferenceService.update', () => {
     });
   });
 
-  it('treats master push re-enable as a new effective reminder boundary', async () => {
-    jest.useFakeTimers().setSystemTime(reEnabledAt);
+  it('master off/on does not reset claims or change the category opt-in boundary', async () => {
     const { service, prisma } = setup(
       basePref({
         pushEnabled: false,
@@ -446,102 +445,34 @@ describe('NotificationPreferenceService.update', () => {
         reminderClaimedAt: new Date('2026-06-22T20:00:00.000Z'),
       }),
     );
-
     await service.update('u1', { pushEnabled: true });
+    await service.update('u1', { pushEnabled: false });
+    expect(prisma.notificationPreference.updateMany).not.toHaveBeenCalled();
+    expect(prisma.notificationPreference.update).toHaveBeenNthCalledWith(1, {
+      where: { userId: 'u1' },
+      data: { pushEnabled: true },
+    });
+    expect(prisma.notificationPreference.update).toHaveBeenNthCalledWith(2, {
+      where: { userId: 'u1' },
+      data: { pushEnabled: false },
+    });
+  });
 
+  it('enabling the reminder category works even when master phone alerts remain off', async () => {
+    jest.useFakeTimers().setSystemTime(reEnabledAt);
+    const { service, prisma } = setup(
+      basePref({ pushEnabled: false, journalReminders: false }),
+    );
+    await service.update('u1', { journalReminders: true });
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
-      where: {
-        userId: 'u1',
-        pushEnabled: false,
-        journalReminders: true,
-      },
+      where: { userId: 'u1', pushEnabled: false, journalReminders: false },
       data: {
-        pushEnabled: true,
+        journalReminders: true,
         journalRemindersEnabledAt: reEnabledAt,
         reminderClaimLocalDate: null,
         reminderClaimedAt: null,
       },
     });
-  });
-
-  it('does not move the reminder boundary when master push is enabled while reminders remain disabled', async () => {
-    const { service, prisma } = setup(
-      basePref({
-        pushEnabled: false,
-        journalReminders: false,
-      }),
-    );
-
-    await service.update('u1', { pushEnabled: true });
-
-    expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
-      where: {
-        userId: 'u1',
-        pushEnabled: false,
-        journalReminders: false,
-      },
-      data: {
-        pushEnabled: true,
-      },
-    });
-  });
-
-  it('retries a master re-enable against a concurrent reminder disable without creating a boundary', async () => {
-    jest.useFakeTimers().setSystemTime(reEnabledAt);
-    const initiallyMasterDisabled = basePref({
-      pushEnabled: false,
-      journalReminders: true,
-    });
-    const concurrentlyRemindersDisabled = basePref({
-      pushEnabled: false,
-      journalReminders: false,
-    });
-    const { service, prisma } = setup(initiallyMasterDisabled);
-    prisma.notificationPreference.findUnique
-      .mockReset()
-      .mockResolvedValueOnce(initiallyMasterDisabled)
-      .mockResolvedValueOnce(concurrentlyRemindersDisabled)
-      .mockResolvedValueOnce(
-        basePref({
-          pushEnabled: true,
-          journalReminders: false,
-        }),
-      );
-    prisma.notificationPreference.updateMany
-      .mockResolvedValueOnce({ count: 0 })
-      .mockResolvedValueOnce({ count: 1 });
-
-    await service.update('u1', { pushEnabled: true });
-
-    expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
-      1,
-      {
-        where: {
-          userId: 'u1',
-          pushEnabled: false,
-          journalReminders: true,
-        },
-        data: {
-          pushEnabled: true,
-          journalRemindersEnabledAt: reEnabledAt,
-          reminderClaimLocalDate: null,
-          reminderClaimedAt: null,
-        },
-      },
-    );
-    expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
-      2,
-      {
-        where: {
-          userId: 'u1',
-          pushEnabled: false,
-          journalReminders: false,
-        },
-        data: {
-          pushEnabled: true,
-        },
-      },
-    );
   });
 
   it('retries against a concurrent disable and records the resulting re-enable', async () => {

@@ -18,6 +18,15 @@ import {
 } from './notification-inbox.service';
 import { NotificationInboxRetentionProcessor } from './notification-inbox-retention.processor';
 import { Queue } from 'bullmq';
+import { NotificationsService } from './notifications.service';
+import {
+  JournalReminderService,
+  localDateHour,
+} from './journal-reminder.service';
+import { NotificationPreferenceService } from './notification-preference.service';
+import { NotificationInboxLiveService } from './notification-inbox-live.service';
+import { ExpoPushService } from './expo-push.service';
+import { PushTokenService } from './push-token.service';
 
 // Never point these mutation tests at any environment other than an explicitly
 // created local disposable PostgreSQL container.
@@ -367,5 +376,340 @@ integration('notification inbox (disposable PostgreSQL)', () => {
     expect(
       await db.notificationInboxState.findUnique({ where: { userId: user } }),
     ).toBeNull();
+  });
+
+  function realDispatch(
+    recorder: NotificationInboxService = inbox,
+    tokens = ['fixture-token'],
+  ) {
+    const send = jest
+      .fn()
+      .mockResolvedValue({ sentTokens: tokens, invalidTokens: [] });
+    const pushTokens = {
+      getEnabledTokens: jest
+        .fn()
+        .mockResolvedValue(tokens.map((token) => ({ token }))),
+      markUsed: jest.fn().mockResolvedValue(undefined),
+      disableTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    const prefs = new NotificationPreferenceService(db);
+    const notifications = new NotificationsService(
+      db,
+      { send } as unknown as ExpoPushService,
+      pushTokens as unknown as PushTokenService,
+      prefs,
+      recorder,
+      db,
+    );
+    return { notifications, prefs, send, pushTokens };
+  }
+
+  it('records all six actual producer entry points, keeps full coaching text and sends only one push per identity', async () => {
+    const user = await makeUser();
+    const occurredAt = new Date(Date.now() - 1000);
+    const { notifications, send } = realDispatch();
+    await db.notificationPreference.create({
+      data: {
+        userId: user,
+        reminderClaimLocalDate: '2026-12-25',
+        reminderClaimedAt: occurredAt,
+      },
+    });
+    const coaching = '**Complete coaching**\n- Reflect on your trading plan.';
+    const trade = {
+      tradeId: 'trade-1',
+      symbol: 'EURUSD',
+      pnl: 15,
+      accountCurrency: 'USD',
+      closedReason: 'reached_tp',
+      occurredAt,
+    };
+    await Promise.all(
+      Array.from({ length: 4 }, () =>
+        notifications.notifyTradeClosed(user, trade),
+      ),
+    );
+    await notifications.notifyCoachingReady(user, {
+      tradeId: 'trade-1',
+      governanceLogId: 'log-1',
+      coaching,
+      occurredAt,
+    });
+    await notifications.notifyDrawdownBreach(
+      user,
+      'daily',
+      occurredAt,
+      '2026-12-25',
+    );
+    await notifications.notifyGovernanceViolation(user, {
+      governanceLogId: 'log-1',
+      tradeId: 'trade-1',
+      occurredAt,
+    });
+    expect(
+      await notifications.notifyJournalReminder(user, {
+        localDate: '2026-12-25',
+        occurredAt,
+        claimedAt: occurredAt,
+      }),
+    ).toBe(true);
+    await notifications.notifyBehavioralReport(user, {
+      reportId: 'report-1',
+      sweepAt: occurredAt,
+    });
+    const page = await inbox.list(user);
+    expect(page.unreadCount).toBe(6);
+    expect(new Set(page.items.map((item) => item.category))).toEqual(
+      new Set(Object.values(NotificationCategory)),
+    );
+    expect(send).toHaveBeenCalledTimes(6);
+    const coach = page.items.find(
+      (item) => item.category === String(NotificationCategory.CoachingReady),
+    )!;
+    expect((await inbox.get(user, coach.id)).item.fullText).toBe(coaching);
+    for (const [, message] of send.mock.calls as [
+      string[],
+      { data: { notificationId: string } },
+    ][]) {
+      expect(page.items.map((item) => item.id)).toContain(
+        message.data.notificationId,
+      );
+    }
+  }, 30000);
+
+  it('completes concurrent real reminder workers with master off, quiet hours or no device, and master toggle does not reschedule', async () => {
+    const now = new Date();
+    const local = localDateHour(now, 'UTC');
+    const midnight = Date.parse(`${local.date}T00:00:00Z`);
+    const boundary = new Date(midnight - 24 * 3600000);
+    const masterOff = await makeUser(),
+      quiet = await makeUser(),
+      tokenless = await makeUser(),
+      disabled = await makeUser();
+    for (const [userId, overrides] of [
+      [masterOff, { pushEnabled: false }],
+      [
+        quiet,
+        {
+          quietHoursStart: `${String(local.hour).padStart(2, '0')}:00`,
+          quietHoursEnd: `${String((local.hour + 1) % 24).padStart(2, '0')}:00`,
+        },
+      ],
+      [tokenless, {}],
+      [disabled, { journalReminders: false }],
+    ] as const) {
+      await db.notificationPreference.create({
+        data: {
+          userId,
+          reminderHour: local.hour,
+          journalRemindersEnabledAt: boundary,
+          ...overrides,
+        },
+      });
+    }
+    const { notifications, prefs, send, pushTokens } = realDispatch(inbox, []);
+    // No registered devices, while the quiet-hours and disabled switches also
+    // prove that push eligibility is independent of the due date.
+    const one = new JournalReminderService(db, notifications),
+      two = new JournalReminderService(db, notifications);
+    await Promise.all([one.sendDueReminders(now), two.sendDueReminders(now)]);
+    for (const userId of [masterOff, quiet, tokenless]) {
+      expect((await inbox.list(userId)).unreadCount).toBe(1);
+      expect(
+        (
+          await db.notificationPreference.findUniqueOrThrow({
+            where: { userId },
+          })
+        ).lastReminderLocalDate,
+      ).toBe(local.date);
+    }
+    expect((await inbox.list(disabled)).unreadCount).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(pushTokens.getEnabledTokens).not.toHaveBeenCalledWith(masterOff, db);
+    expect(pushTokens.getEnabledTokens).not.toHaveBeenCalledWith(quiet, db);
+    // Toggle only the master setting without changing the category's boundary.
+    const original = await db.notificationPreference.findUniqueOrThrow({
+      where: { userId: masterOff },
+    });
+    await prefs.update(masterOff, { pushEnabled: true });
+    await one.sendDueReminders(now);
+    const updated = await db.notificationPreference.findUniqueOrThrow({
+      where: { userId: masterOff },
+    });
+    expect(updated.journalRemindersEnabledAt).toEqual(
+      original.journalRemindersEnabledAt,
+    );
+    expect(updated.lastReminderLocalDate).toBe(local.date);
+    expect((await inbox.list(masterOff)).unreadCount).toBe(1);
+  }, 30000);
+
+  it('emits after commit, suppresses haptic in quiet hours, publishes mutations and expiry without private copies', async () => {
+    const user = await makeUser();
+    const now = new Date();
+    const current = localDateHour(now, 'UTC');
+    await db.notificationPreference.create({
+      data: {
+        userId: user,
+        quietHoursStart: `${String(current.hour).padStart(2, '0')}:00`,
+        quietHoursEnd: `${String((current.hour + 1) % 24).padStart(2, '0')}:00`,
+      },
+    });
+    const published: Promise<unknown>[] = [];
+    const publish = jest.fn(
+      (userId: string, change: { notificationId?: string; change: string }) => {
+        if (change.change === 'created') {
+          published.push(
+            inbox.get(userId, change.notificationId!).then((result) => {
+              expect(result.item.id).toBe(change.notificationId);
+            }),
+          );
+        }
+      },
+    );
+    const live = { publish } as unknown as NotificationInboxLiveService;
+    const recorder = new NotificationInboxService(db, live);
+    const { notifications, send } = realDispatch(recorder);
+    await notifications.notifyTradeClosed(user, {
+      tradeId: 'urgent',
+      symbol: 'EURUSD',
+      pnl: 1,
+      accountCurrency: 'USD',
+      closedReason: 'reached_tp',
+      occurredAt: now,
+    });
+    await Promise.all(published);
+    expect(publish).toHaveBeenCalledWith(
+      user,
+      expect.objectContaining({ change: 'created', allowHaptic: false }),
+    );
+    expect(send).toHaveBeenCalledTimes(1); // urgent still bypasses quiet hours outside app
+    const page = await recorder.list(user);
+    const id = page.items[0].id;
+    await recorder.markRead(user, id);
+    expect(publish).toHaveBeenLastCalledWith(
+      user,
+      expect.objectContaining({ change: 'updated', notificationId: id }),
+    );
+    await db.notificationInboxItem.update({
+      where: { id },
+      data: {
+        createdAt: new Date(Date.now() - NOTIFICATION_RETENTION_MS - 1000),
+        occurredAt: new Date(Date.now() - NOTIFICATION_RETENTION_MS - 1000),
+      },
+    });
+    const retention = new NotificationInboxRetentionProcessor(
+      db,
+      {} as Queue,
+      live,
+    );
+    await retention.process();
+    expect(publish).toHaveBeenLastCalledWith(
+      user,
+      expect.objectContaining({ change: 'updated' }),
+    );
+    expect(
+      publish.mock.calls[publish.mock.calls.length - 1][1],
+    ).not.toHaveProperty('title');
+    expect((await recorder.list(user)).unreadCount).toBe(0);
+  }, 30000);
+
+  it('completes a real reminder after a previous record committed but its claim did not complete', async () => {
+    const userId = await makeUser();
+    const now = new Date();
+    const local = localDateHour(now, 'UTC');
+    const prior = new Date(Date.now() - 60 * 60 * 1000);
+    await db.notificationPreference.create({
+      data: {
+        userId,
+        reminderHour: local.hour,
+        journalRemindersEnabledAt: new Date(Date.now() - 2 * 86400000),
+        reminderClaimLocalDate: local.date,
+        reminderClaimedAt: prior,
+      },
+    });
+    const { notifications, send } = realDispatch();
+    expect(
+      await notifications.notifyJournalReminder(userId, {
+        localDate: local.date,
+        occurredAt: new Date(Date.now() - 1000),
+        claimedAt: prior,
+      }),
+    ).toBe(true);
+    // A worker died after the inbox transaction (and push) but before marking
+    // the schedule complete. Another worker takes its expired lease.
+    expect(
+      (await db.notificationPreference.findUniqueOrThrow({ where: { userId } }))
+        .lastReminderLocalDate,
+    ).toBeNull();
+    await new JournalReminderService(db, notifications).sendDueReminders(now);
+    expect(
+      (await db.notificationPreference.findUniqueOrThrow({ where: { userId } }))
+        .lastReminderLocalDate,
+    ).toBe(local.date);
+    expect((await inbox.list(userId)).unreadCount).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  }, 30000);
+
+  it('simultaneous first-producer preference creation does not lose notifications', async () => {
+    const userId = await makeUser();
+    const { notifications, send } = realDispatch();
+    const occurredAt = new Date(Date.now() - 1000);
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        notifications.notifyGovernanceViolation(userId, {
+          governanceLogId: `log-${i}`,
+          occurredAt,
+        }),
+      ),
+    );
+    expect((await inbox.list(userId)).unreadCount).toBe(8);
+    expect(send).toHaveBeenCalledTimes(8);
+    expect(await db.notificationPreference.count({ where: { userId } })).toBe(
+      1,
+    );
+  }, 30000);
+
+  it('detail preserves the saved content while hiding a deleted or foreign related record', async () => {
+    const userId = await makeUser(),
+      foreignUser = await makeUser();
+    const owned = await db.governanceLog.create({
+      data: {
+        userId,
+        overallStatus: 'warning',
+        checksJson: [],
+        acknowledgedRules: [],
+      },
+    });
+    const foreign = await db.governanceLog.create({
+      data: {
+        userId: foreignUser,
+        overallStatus: 'warning',
+        checksJson: [],
+        acknowledgedRules: [],
+      },
+    });
+    const { notifications } = realDispatch();
+    const occurredAt = new Date(Date.now() - 1000);
+    await notifications.notifyGovernanceViolation(userId, {
+      governanceLogId: owned.id,
+      occurredAt,
+    });
+    const item = (await inbox.list(userId)).items[0];
+    expect((await inbox.get(userId, item.id)).item.destinationAvailable).toBe(
+      true,
+    );
+    await db.governanceLog.delete({ where: { id: owned.id } });
+    const read = await inbox.markRead(userId, item.id);
+    expect(read.item.destinationAvailable).toBe(false);
+    expect(read.item.title).toBe(item.title);
+    expect(read.unreadCount).toBe(0);
+    await notifications.notifyGovernanceViolation(userId, {
+      governanceLogId: foreign.id,
+      occurredAt,
+    });
+    const otherItem = (await inbox.list(userId)).items[0];
+    expect(
+      (await inbox.get(userId, otherItem.id)).item.destinationAvailable,
+    ).toBe(false);
   });
 });

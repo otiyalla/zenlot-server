@@ -6,6 +6,7 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '../../prisma/generated/prisma/client';
 import { PrismaService } from './prisma.service';
+import { NotificationInboxService } from '../notifications/notification-inbox.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ExpoPushService } from '../notifications/expo-push.service';
 import { PushTokenService } from '../notifications/push-token.service';
@@ -95,11 +96,24 @@ describe('Accelerate Error 1102 (Sentry NODE-NESTJS-33)', () => {
         getOrCreate: jest.fn().mockResolvedValue({}),
         isAllowed: jest.fn().mockReturnValue(true),
       } as unknown as NotificationPreferenceService,
+      {
+        record: jest.fn().mockResolvedValue({
+          created: true,
+          status: 'created',
+          notificationId: 'notification-id',
+          preference: {},
+          allowHaptic: true,
+        }),
+      } as unknown as NotificationInboxService,
     );
 
-    await expect(notifications.notifyJournalReminder('user-1')).resolves.toBe(
-      true,
-    );
+    await expect(
+      notifications.notifyJournalReminder('user-1', {
+        localDate: '2026-06-23',
+        occurredAt: new Date('2026-06-23T20:00Z'),
+        claimedAt: new Date('2026-06-23T20:00Z'),
+      }),
+    ).resolves.toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
   });
 

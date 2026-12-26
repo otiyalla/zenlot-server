@@ -271,6 +271,7 @@ export class TradeAutoCloseService implements OnModuleInit {
           )
         : null;
 
+    const occurredAt = new Date();
     const settlement = await this.prisma.$transaction(async (tx) => {
       const { accountCurrency } = await lockAccountCurrency(tx, trade.userId);
       const balanceReviewRequired =
@@ -279,7 +280,7 @@ export class TradeAutoCloseService implements OnModuleInit {
       const { count } = await tx.trade.updateMany({
         where: { id: trade.id, status: 'open' },
         data: {
-          closedAt: new Date(),
+          closedAt: occurredAt,
           closedPrice: trigger.price,
           closedReason: trigger.reason,
           closedExchangeRate,
@@ -313,6 +314,7 @@ export class TradeAutoCloseService implements OnModuleInit {
           dailyBreached: true,
           weeklyBreached: true,
           monthlyBreached: true,
+          lastResetLocalDate: true,
         },
       });
       return { before, after };
@@ -341,6 +343,7 @@ export class TradeAutoCloseService implements OnModuleInit {
       pnl: pnl ?? 0,
       accountCurrency: trade.accountCurrency,
       closedReason: trigger.status,
+      occurredAt: updatedTrade.closedAt ?? occurredAt,
     });
 
     // Push: drawdown circuit breaker(s) this close newly tripped.
@@ -348,7 +351,14 @@ export class TradeAutoCloseService implements OnModuleInit {
       settlement.before,
       settlement.after,
     )) {
-      void this.notifications.notifyDrawdownBreach(trade.userId, period);
+      if (settlement.after) {
+        void this.notifications.notifyDrawdownBreach(
+          trade.userId,
+          period,
+          updatedTrade.closedAt ?? occurredAt,
+          settlement.after.lastResetLocalDate,
+        );
+      }
     }
 
     // Phase 2 post-trade grading (spec Sections 6 & 7). Runs AFTER the close

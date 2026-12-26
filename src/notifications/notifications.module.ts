@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
+import { UserModule } from '../user/user.module';
+import { NotificationInboxLiveService } from './notification-inbox-live.service';
 import { NotificationsController } from './notifications.controller';
 import { NotificationInboxController } from './notification-inbox.controller';
 import { NotificationInboxService } from './notification-inbox.service';
@@ -27,6 +29,7 @@ import {
  */
 @Module({
   imports: [
+    UserModule,
     BullModule.registerQueue(
       { name: JOURNAL_REMINDER_QUEUE },
       { name: NOTIFICATION_INBOX_RETENTION_QUEUE },
@@ -41,6 +44,7 @@ import {
     JournalReminderService,
     JournalReminderProcessor,
     NotificationInboxService,
+    NotificationInboxLiveService,
     NotificationInboxRetentionProcessor,
   ],
   exports: [NotificationsService, NotificationInboxService],

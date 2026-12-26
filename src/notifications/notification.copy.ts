@@ -105,7 +105,7 @@ export const serializedPushBytes = (
  * not even an ellipsis fits, the coaching key is left out and the app falls
  * back to loading the coaching on tap.
  */
-const withCoachingWithinBudget = (
+export const withCoachingWithinBudget = (
   title: string,
   body: string,
   data: Record<string, string>,

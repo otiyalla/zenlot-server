@@ -19,7 +19,9 @@ function make(coachingResult: string | null) {
   const generateCoaching = jest.fn().mockResolvedValue(coachingResult);
   const update = jest.fn().mockResolvedValue({});
   const emitCoachingReady = jest.fn();
-  const notifyCoachingReady = jest.fn().mockResolvedValue(undefined);
+  const notifyCoachingReady = jest
+    .fn()
+    .mockResolvedValue({ recorded: true, notificationId: 'inbox-id' });
 
   const processor = new CoachingProcessor(
     { generateCoaching } as unknown as CoachingService,
@@ -30,7 +32,10 @@ function make(coachingResult: string | null) {
   return { processor, update, emitCoachingReady, notifyCoachingReady };
 }
 
-const job = { data: jobData } as Job<CoachingJobData>;
+const job = {
+  data: jobData,
+  timestamp: Date.parse('2026-06-23T10:00Z'),
+} as Job<CoachingJobData>;
 
 describe('CoachingProcessor.process', () => {
   it('persists the coaching and pushes it over WebSocket', async () => {
@@ -45,6 +50,7 @@ describe('CoachingProcessor.process', () => {
       governanceLogId: 'g1',
       tradeId: 't1',
       coaching: 'Solid setup.',
+      notificationId: 'inbox-id',
     });
   });
 

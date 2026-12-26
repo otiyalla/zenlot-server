@@ -1,3 +1,7 @@
+import {
+  NOTIFICATION_INBOX_CHANGED,
+  type NotificationInboxChange,
+} from '../notifications/notification-inbox-live.types';
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -107,6 +111,38 @@ export class UserGateway implements OnGatewayInit {
     this.server
       .to(this.getUserRoom(userId))
       .emit('updated-user', this.toSafeUserUpdate(user));
+  }
+
+  async emitNotificationInboxChange(
+    userId: string,
+    change: NotificationInboxChange,
+  ): Promise<void> {
+    // Credentials may have been revoked on a different API replica. Recheck
+    // the generation before emitting private notification copy; skip the DB
+    // read altogether if that account has no local socket.
+    const room = this.getUserRoom(userId);
+    const sockets = this.server?.adapter.rooms.get(room);
+    if (!sockets?.size) return;
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { authVersion: true },
+    });
+    if (!user) return;
+    this.socketSessions.advanceAuthVersion(userId, user.authVersion);
+    for (const id of this.server.adapter.rooms.get(room) ?? []) {
+      const socket = this.server.sockets.get(id) as
+        | AuthenticatedSocket
+        | undefined;
+      if (
+        socket?.data.userId === userId &&
+        socket.data.authVersion === user.authVersion &&
+        !isSocketSessionRevoked(socket)
+      ) {
+        // Namespace/socket types intentionally restrict incoming handlers; the
+        // outgoing event is a server-only notification.
+        this.server.to(id).emit(NOTIFICATION_INBOX_CHANGED, change);
+      }
+    }
   }
 
   private async authenticate(socket: AuthenticatedSocket): Promise<void> {

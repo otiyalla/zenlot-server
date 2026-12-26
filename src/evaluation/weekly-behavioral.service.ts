@@ -98,6 +98,7 @@ export class WeeklyBehavioralService {
     await this.notifications.notifyBehavioralReport(userId, {
       reportId: result.id,
       topPriority: result.topPriority as BehavioralPatternKey | null,
+      sweepAt: now,
     });
     return true;
   }

@@ -22,6 +22,6 @@ import { SocketSessionModule } from '../auth/socket-session.module';
   ],
   controllers: [UserController],
   providers: [UserService, UserGateway],
-  exports: [UserService],
+  exports: [UserService, UserGateway],
 })
 export class UserModule {}

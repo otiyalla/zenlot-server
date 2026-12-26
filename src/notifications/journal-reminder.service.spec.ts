@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import {
   JOURNAL_REMINDER_CONCURRENCY,
   JournalReminderService,
+  scheduledReminderOccurrence,
 } from './journal-reminder.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
@@ -52,7 +53,7 @@ describe('JournalReminderService', () => {
     };
   }
 
-  it('leases a reminder before dispatch and marks it delivered afterwards', async () => {
+  it('leases a reminder before dispatch and marks it recorded afterwards', async () => {
     const { service, prisma, notifications } = setup(true);
 
     await service.sendDueReminders(now);
@@ -60,16 +61,14 @@ describe('JournalReminderService', () => {
     expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
       'user-1',
       expect.anything(),
+      expect.anything(),
     );
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
       where: {
         userId: 'user-1',
-        pushEnabled: true,
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
         reminderHour: 20,
-        quietHoursStart: null,
-        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
@@ -213,8 +212,8 @@ describe('JournalReminderService', () => {
   });
 
   it.each([
-    ['a failed push', false],
-    ['a suppressed or tokenless push', false],
+    ['a failed record', false],
+    ['an uncommitted record', false],
   ])('leaves the reminder eligible after %s', async (_label, delivered) => {
     const { service, prisma } = setup(delivered);
 
@@ -280,6 +279,7 @@ describe('JournalReminderService', () => {
     await service.sendDueReminders(nextDay);
     expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
       'user-1',
+      expect.anything(),
       expect.anything(),
     );
     expect(prisma.notificationPreference.updateMany).toHaveBeenNthCalledWith(
@@ -537,6 +537,7 @@ describe('JournalReminderService', () => {
     expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
       'user-1',
       expect.anything(),
+      expect.anything(),
     );
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -618,12 +619,9 @@ describe('JournalReminderService', () => {
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
       where: {
         userId: 'user-1',
-        pushEnabled: true,
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-20T00:00:00.000Z'),
         reminderHour: 20,
-        quietHoursStart: null,
-        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
@@ -1221,6 +1219,7 @@ describe('JournalReminderService', () => {
       expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
         'user-1',
         expect.anything(),
+        expect.anything(),
       );
     },
   );
@@ -1249,12 +1248,9 @@ describe('JournalReminderService', () => {
     expect(prisma.notificationPreference.updateMany).toHaveBeenCalledWith({
       where: {
         userId: 'user-2',
-        pushEnabled: true,
         journalReminders: true,
         journalRemindersEnabledAt: new Date('2026-06-23T00:00:00.000Z'),
         reminderHour: 20,
-        quietHoursStart: null,
-        quietHoursEnd: null,
         user: { timezone: 'UTC' },
         AND: [
           {
@@ -1379,12 +1375,20 @@ describe('JournalReminderService batch processing', () => {
 
     expect(prisma.notificationPreference.findMany).toHaveBeenCalledTimes(1);
     expect(prisma.notificationPreference.findUnique).not.toHaveBeenCalled();
-    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith('user-1', {
-      db: prisma,
-      preference: prefs[1],
-      language: 'fr',
-      timezone: 'UTC',
-    });
+    expect(notifications.notifyJournalReminder).toHaveBeenCalledWith(
+      'user-1',
+      {
+        localDate: '2026-06-23',
+        occurredAt: new Date('2026-06-23T20:00:00Z'),
+        claimedAt: now,
+      },
+      {
+        db: prisma,
+        preference: prefs[1],
+        language: 'fr',
+        timezone: 'UTC',
+      },
+    );
   });
 
   it('processes users in bounded chunks', async () => {
@@ -1429,5 +1433,18 @@ describe('JournalReminderService batch processing', () => {
       'Failed to send journal reminder for user user-1: Error: transport down',
     );
     warn.mockRestore();
+  });
+});
+
+describe('scheduled reminder occurrence', () => {
+  it.each([
+    ['2026-06-23', 20, 'America/Toronto', '2026-06-24T00:00:00.000Z'],
+    ['2026-06-23', 20, 'Asia/Kathmandu', '2026-06-23T14:15:00.000Z'],
+    ['2026-03-08', 2, 'America/Toronto', '2026-03-08T07:00:00.000Z'],
+    ['2026-11-01', 1, 'America/Toronto', '2026-11-01T05:00:00.000Z'],
+  ])('anchors %s hour %s in %s', (date, hour, zone, iso) => {
+    expect(scheduledReminderOccurrence(date, hour, zone).toISOString()).toBe(
+      iso,
+    );
   });
 });
